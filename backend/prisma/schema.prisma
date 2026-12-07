@@ -12,6 +12,24 @@ enum UserRole {
   STAFF
 }
 
+enum MovementKind {
+  RECEIPT
+  ISSUE
+  TRANSFER
+  ADJUSTMENT
+}
+
+enum AdjustmentDirection {
+  INCREASE
+  DECREASE
+}
+
+enum ItemHistoryKind {
+  CREATED
+  FIELD_CHANGE
+  NOTE
+}
+
 model User {
   id        String     @id @default(cuid())
   name      String     @db.VarChar(80)
@@ -20,7 +38,11 @@ model User {
   role      UserRole   @default(STAFF)
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
-  sessions  AuthSession[]
+  sessions          AuthSession[]
+  locationAssignments StaffLocation[]
+  stockMovements    StockMovement[]
+  itemHistoryEvents ItemHistory[]
+  lowStockDismissals LowStockAlertState[]
 }
 
 model AuthSession {
@@ -32,4 +54,103 @@ model AuthSession {
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, expiresAt])
+}
+
+model Category {
+  id        String   @id @default(cuid())
+  name      String   @unique @db.VarChar(60)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  items     Item[]
+}
+
+model Item {
+  id            String      @id @default(cuid())
+  sku           String      @unique @db.VarChar(64)
+  name          String      @db.VarChar(120)
+  description   String?     @db.Text
+  unitOfMeasure String      @db.VarChar(24)
+  reorderLevel  Decimal     @default(0) @db.Decimal(12, 3)
+  archivedAt    DateTime?
+  categoryId    String
+  category      Category    @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  movements     StockMovement[]
+  history       ItemHistory[]
+  lowStockAlert LowStockAlertState?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([categoryId, archivedAt])
+  @@index([name])
+}
+
+model Location {
+  id          String          @id @default(cuid())
+  name        String          @unique @db.VarChar(100)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  assignments StaffLocation[]
+  movements   StockMovement[] @relation("MovementLocation")
+  transfersOut StockMovement[] @relation("TransferSource")
+  transfersIn  StockMovement[] @relation("TransferDestination")
+}
+
+model StaffLocation {
+  userId     String
+  locationId String
+  assignedAt DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  location   Location @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, locationId])
+  @@index([locationId])
+}
+
+model StockMovement {
+  id                    String              @id @default(cuid())
+  itemId                String
+  kind                  MovementKind
+  quantity              Decimal             @db.Decimal(12, 3)
+  adjustmentDirection   AdjustmentDirection?
+  reason                String?             @db.VarChar(500)
+  locationId            String?
+  sourceLocationId      String?
+  destinationLocationId String?
+  recordedById          String
+  createdAt             DateTime            @default(now())
+  item                  Item                @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  location              Location?           @relation("MovementLocation", fields: [locationId], references: [id], onDelete: Restrict)
+  sourceLocation        Location?           @relation("TransferSource", fields: [sourceLocationId], references: [id], onDelete: Restrict)
+  destinationLocation   Location?           @relation("TransferDestination", fields: [destinationLocationId], references: [id], onDelete: Restrict)
+  recordedBy            User                @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([itemId, createdAt])
+  @@index([locationId, createdAt])
+  @@index([sourceLocationId, createdAt])
+  @@index([destinationLocationId, createdAt])
+  @@index([recordedById, createdAt])
+}
+
+model ItemHistory {
+  id        String          @id @default(cuid())
+  itemId    String
+  actorId   String
+  kind      ItemHistoryKind
+  fieldName String?         @db.VarChar(60)
+  oldValue  String?         @db.Text
+  newValue  String?         @db.Text
+  note      String?         @db.Text
+  createdAt DateTime        @default(now())
+  item      Item            @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  actor     User            @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([itemId, createdAt])
+}
+
+model LowStockAlertState {
+  itemId      String    @id
+  dismissedAt DateTime?
+  item        Item      @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  dismissedById String?
+  dismissedBy User?     @relation(fields: [dismissedById], references: [id], onDelete: SetNull)
 }
