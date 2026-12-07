@@ -3,6 +3,7 @@ import cors from 'cors'
 import express from 'express'
 import helmet from 'helmet'
 import authRoutes from './routes/authRoutes.js'
+import inventoryRoutes from './routes/inventoryRoutes.js'
 
 const app = express()
 const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173'
@@ -17,6 +18,7 @@ app.get('/api/health', (_request, response) => {
 })
 
 app.use('/api/auth', authRoutes)
+app.use('/api/inventory', inventoryRoutes)
 
 app.use((_request, response) => {
   response.status(404).json({ error: 'Route not found.' })

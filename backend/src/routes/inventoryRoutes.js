@@ -1,0 +1,52 @@
+import { Router } from 'express'
+import { authenticate } from '../middleware/authenticate.js'
+import { authorizeRole } from '../middleware/authorizeRole.js'
+import {
+  createCategory,
+  createItem,
+  createLocation,
+  createMovement,
+  addItemNote,
+  getItemHistory,
+  getItemMovements,
+  getItemStock,
+  listCategories,
+  listItems,
+  listLocations,
+  listStaff,
+  replaceStaffLocations,
+  setItemArchived,
+  updateItem,
+} from '../controllers/inventoryController.js'
+
+const router = Router()
+
+router.use(authenticate)
+
+router.get('/categories', listCategories)
+router.post('/categories', authorizeRole('MANAGER'), createCategory)
+
+router.get('/locations', listLocations)
+router.post('/locations', authorizeRole('MANAGER'), createLocation)
+router.get('/staff', authorizeRole('MANAGER'), listStaff)
+router.put('/staff/:userId/locations', authorizeRole('MANAGER'), replaceStaffLocations)
+
+router.get('/items', listItems)
+router.post('/items', authorizeRole('MANAGER'), createItem)
+router.patch('/items/:itemId', authorizeRole('MANAGER'), updateItem)
+router.post('/items/:itemId/archive', authorizeRole('MANAGER'), (request, _response, next) => {
+  request.params.action = 'archive'
+  next()
+}, setItemArchived)
+router.post('/items/:itemId/restore', authorizeRole('MANAGER'), (request, _response, next) => {
+  request.params.action = 'restore'
+  next()
+}, setItemArchived)
+router.get('/items/:itemId/stock', getItemStock)
+router.get('/items/:itemId/movements', getItemMovements)
+router.get('/items/:itemId/history', getItemHistory)
+router.post('/items/:itemId/notes', addItemNote)
+
+router.post('/movements', createMovement)
+
+export default router

@@ -1,0 +1,560 @@
+import { Prisma } from '@prisma/client'
+import { prisma } from '../config/prisma.js'
+
+const MAX_PAGE_SIZE = 100
+
+class InventoryRuleError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+function objectBody(body) {
+  return body && typeof body === 'object' && !Array.isArray(body) ? body : null
+}
+
+function cleanText(value, maximum, { required = false } = {}) {
+  if (typeof value !== 'string') return required ? null : undefined
+  const cleaned = value.trim()
+  if ((required && cleaned.length === 0) || cleaned.length > maximum) return null
+  return cleaned
+}
+
+function decimalValue(value, { allowZero = false } = {}) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const raw = String(value).trim()
+  if (!/^\d{1,9}(?:\.\d{1,3})?$/.test(raw)) return null
+
+  try {
+    const decimal = new Prisma.Decimal(raw)
+    if (!allowZero && decimal.lte(0)) return null
+    return decimal
+  } catch {
+    return null
+  }
+}
+
+function sendValidationError(response, message) {
+  return response.status(400).json({ error: message })
+}
+
+function handlePrismaError(error, response) {
+  if (error.code === 'P2002') {
+    return response.status(409).json({ error: 'That SKU or name is already in use.' })
+  }
+  if (error.code === 'P2003') {
+    return response.status(400).json({ error: 'One of the referenced records does not exist.' })
+  }
+  console.error('Inventory request failed:', error.name, error.code ?? 'NO_CODE')
+  return response.status(500).json({ error: 'The inventory request could not be completed.' })
+}
+
+export async function listCategories(_request, response) {
+  const categories = await prisma.category.findMany({
+    orderBy: { name: 'asc' },
+    select: { id: true, name: true },
+  })
+  return response.json({ categories })
+}
+
+export async function createCategory(request, response) {
+  const body = objectBody(request.body)
+  const name = cleanText(body?.name, 60, { required: true })
+  if (!name) return sendValidationError(response, 'Category name is required (up to 60 characters).')
+
+  try {
+    const category = await prisma.category.create({ data: { name }, select: { id: true, name: true } })
+    return response.status(201).json({ category })
+  } catch (error) {
+    return handlePrismaError(error, response)
+  }
+}
+
+export async function listLocations(request, response) {
+  const where = request.user.role === 'MANAGER'
+    ? {}
+    : { assignments: { some: { userId: request.user.id } } }
+  const locations = await prisma.location.findMany({
+    where,
+    orderBy: { name: 'asc' },
+    select: { id: true, name: true },
+  })
+  return response.json({ locations })
+}
+
+export async function createLocation(request, response) {
+  const body = objectBody(request.body)
+  const name = cleanText(body?.name, 100, { required: true })
+  if (!name) return sendValidationError(response, 'Location name is required (up to 100 characters).')
+
+  try {
+    const location = await prisma.location.create({ data: { name }, select: { id: true, name: true } })
+    return response.status(201).json({ location })
+  } catch (error) {
+    return handlePrismaError(error, response)
+  }
+}
+
+export async function listStaff(_request, response) {
+  const staff = await prisma.user.findMany({
+    where: { role: 'STAFF' },
+    orderBy: { name: 'asc' },
+    select: { id: true, name: true, email: true, createdAt: true },
+  })
+  return response.json({ staff })
+}
+
+export async function replaceStaffLocations(request, response) {
+  const body = objectBody(request.body)
+  if (!Array.isArray(body?.locationIds) || body.locationIds.some((id) => typeof id !== 'string')) {
+    return sendValidationError(response, 'locationIds must be an array of location IDs.')
+  }
+
+  const locationIds = [...new Set(body.locationIds)]
+  if (locationIds.length > 100) return sendValidationError(response, 'A staff member can be assigned to at most 100 locations.')
+
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const staff = await tx.user.findUnique({ where: { id: request.params.userId }, select: { id: true, role: true } })
+      if (!staff) return { status: 404, error: 'Staff account not found.' }
+      if (staff.role !== 'STAFF') return { status: 400, error: 'Locations can only be assigned to staff accounts.' }
+
+      const foundLocations = await tx.location.count({ where: { id: { in: locationIds } } })
+      if (foundLocations !== locationIds.length) return { status: 400, error: 'One or more locations do not exist.' }
+
+      await tx.staffLocation.deleteMany({ where: { userId: staff.id } })
+      if (locationIds.length > 0) {
+        await tx.staffLocation.createMany({ data: locationIds.map((locationId) => ({ userId: staff.id, locationId })) })
+      }
+
+      return { status: 200, locations: await tx.location.findMany({
+        where: { id: { in: locationIds } },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true },
+      }) }
+    })
+
+    if (result.error) return response.status(result.status).json({ error: result.error })
+    return response.json({ locations: result.locations })
+  } catch (error) {
+    return handlePrismaError(error, response)
+  }
+}
+
+function parseListOptions(query) {
+  const page = Number(query.page ?? 1)
+  const pageSize = Number(query.pageSize ?? 20)
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
+    return null
+  }
+
+  const allowedSorts = ['name', 'sku', 'reorderLevel', 'createdAt']
+  const sortBy = allowedSorts.includes(query.sortBy) ? query.sortBy : 'name'
+  const sortOrder = query.sortOrder === 'desc' ? 'desc' : 'asc'
+  return { page, pageSize, sortBy, sortOrder }
+}
+
+export async function listItems(request, response) {
+  const options = parseListOptions(request.query)
+  if (!options) return sendValidationError(response, 'Use a positive page and a pageSize between 1 and 100.')
+
+  const where = {}
+  const search = typeof request.query.search === 'string' ? request.query.search.trim().slice(0, 120) : ''
+  if (search) {
+    where.OR = [
+      { name: { contains: search, mode: 'insensitive' } },
+      { sku: { contains: search, mode: 'insensitive' } },
+    ]
+  }
+  if (typeof request.query.categoryId === 'string' && request.query.categoryId) {
+    where.categoryId = request.query.categoryId
+  }
+  if (request.user.role === 'MANAGER' && request.query.archived === 'true') where.archivedAt = { not: null }
+  else where.archivedAt = null
+
+  const [total, items] = await prisma.$transaction([
+    prisma.item.count({ where }),
+    prisma.item.findMany({
+      where,
+      orderBy: { [options.sortBy]: options.sortOrder },
+      skip: (options.page - 1) * options.pageSize,
+      take: options.pageSize,
+      include: { category: { select: { id: true, name: true } } },
+    }),
+  ])
+  return response.json({ items, page: options.page, pageSize: options.pageSize, total })
+}
+
+function validateItemInput(body, { partial = false } = {}) {
+  if (!body) return { error: 'Request body must be a JSON object.' }
+  const data = {}
+  const fields = [
+    ['sku', 64],
+    ['name', 120],
+    ['description', 4000],
+    ['unitOfMeasure', 24],
+    ['categoryId', 100],
+  ]
+
+  for (const [field, maximum] of fields) {
+    if (partial && !(field in body)) continue
+    if (!partial && field === 'description' && !(field in body)) continue
+    if (field === 'description' && body[field] === null) {
+      data.description = null
+      continue
+    }
+    const value = cleanText(body[field], maximum, { required: field !== 'description' })
+    if (value === null || value === undefined) return { error: `${field} is invalid.` }
+    data[field] = field === 'sku' ? value.toUpperCase() : value
+  }
+
+  if (!partial || 'reorderLevel' in body) {
+    const reorderLevel = decimalValue(body.reorderLevel, { allowZero: true })
+    if (!reorderLevel) return { error: 'reorderLevel must be a non-negative number with at most 3 decimal places.' }
+    data.reorderLevel = reorderLevel
+  }
+
+  return { data }
+}
+
+function historyValue(field, value) {
+  if (value === null || value === undefined) return null
+  if (field === 'reorderLevel') return value.toString()
+  return String(value)
+}
+
+export async function createItem(request, response) {
+  const validation = validateItemInput(objectBody(request.body))
+  if (validation.error) return sendValidationError(response, validation.error)
+
+  try {
+    const item = await prisma.$transaction(async (tx) => {
+      const created = await tx.item.create({
+        data: validation.data,
+        include: { category: { select: { id: true, name: true } } },
+      })
+      await tx.itemHistory.create({
+        data: { itemId: created.id, actorId: request.user.id, kind: 'CREATED' },
+      })
+      return created
+    })
+    return response.status(201).json({ item })
+  } catch (error) {
+    return handlePrismaError(error, response)
+  }
+}
+
+export async function updateItem(request, response) {
+  const validation = validateItemInput(objectBody(request.body), { partial: true })
+  if (validation.error) return sendValidationError(response, validation.error)
+  if (Object.keys(validation.data).length === 0) return sendValidationError(response, 'Provide at least one item field to update.')
+
+  try {
+    const item = await prisma.$transaction(async (tx) => {
+      const existing = await tx.item.findUnique({
+        where: { id: request.params.itemId },
+        include: { category: { select: { name: true } } },
+      })
+      if (!existing) return null
+
+      const history = []
+      for (const [field, newValue] of Object.entries(validation.data)) {
+        let oldValue = existing[field]
+        let nextValue = newValue
+        if (field === 'categoryId') {
+          const nextCategory = await tx.category.findUnique({ where: { id: newValue }, select: { name: true } })
+          if (!nextCategory) throw Object.assign(new Error('Category not found.'), { statusCode: 400 })
+          oldValue = existing.category.name
+          nextValue = nextCategory.name
+        }
+        if (historyValue(field, oldValue) !== historyValue(field, nextValue)) {
+          history.push({
+            actorId: request.user.id,
+            kind: 'FIELD_CHANGE',
+            fieldName: field,
+            oldValue: historyValue(field, oldValue),
+            newValue: historyValue(field, nextValue),
+          })
+        }
+      }
+
+      const updated = await tx.item.update({
+        where: { id: existing.id },
+        data: validation.data,
+        include: { category: { select: { id: true, name: true } } },
+      })
+      if (history.length > 0) {
+        await tx.itemHistory.createMany({ data: history.map((event) => ({ ...event, itemId: existing.id })) })
+      }
+      return updated
+    })
+
+    if (!item) return response.status(404).json({ error: 'Item not found.' })
+    return response.json({ item })
+  } catch (error) {
+    if (error.statusCode) return response.status(error.statusCode).json({ error: error.message })
+    return handlePrismaError(error, response)
+  }
+}
+
+export async function setItemArchived(request, response) {
+  const archived = request.params.action === 'archive'
+  const item = await prisma.$transaction(async (tx) => {
+    const existing = await tx.item.findUnique({ where: { id: request.params.itemId }, select: { id: true, archivedAt: true } })
+    if (!existing) return null
+
+    const archivedAt = archived ? new Date() : null
+    if (Boolean(existing.archivedAt) === archived) return { id: existing.id, archivedAt: existing.archivedAt }
+
+    const updated = await tx.item.update({ where: { id: existing.id }, data: { archivedAt }, select: { id: true, archivedAt: true } })
+    await tx.itemHistory.create({
+      data: {
+        itemId: existing.id,
+        actorId: request.user.id,
+        kind: 'FIELD_CHANGE',
+        fieldName: 'archivedAt',
+        oldValue: existing.archivedAt?.toISOString() ?? null,
+        newValue: archivedAt?.toISOString() ?? null,
+      },
+    })
+    return updated
+  })
+
+  if (!item) return response.status(404).json({ error: 'Item not found.' })
+  return response.json({ item })
+}
+
+async function getLocationBalance(tx, itemId, locationId) {
+  const [row] = await tx.$queryRaw`
+    SELECT COALESCE(SUM(
+      CASE
+        WHEN "kind" = 'RECEIPT'::"MovementKind" THEN "quantity"
+        WHEN "kind" = 'ISSUE'::"MovementKind" THEN -"quantity"
+        WHEN "kind" = 'ADJUSTMENT'::"MovementKind"
+          AND "adjustmentDirection" = 'INCREASE'::"AdjustmentDirection" THEN "quantity"
+        WHEN "kind" = 'ADJUSTMENT'::"MovementKind"
+          AND "adjustmentDirection" = 'DECREASE'::"AdjustmentDirection" THEN -"quantity"
+        WHEN "kind" = 'TRANSFER'::"MovementKind" AND "destinationLocationId" = ${locationId} THEN "quantity"
+        WHEN "kind" = 'TRANSFER'::"MovementKind" AND "sourceLocationId" = ${locationId} THEN -"quantity"
+        ELSE 0
+      END
+    ), 0)::text AS "balance"
+    FROM "StockMovement"
+    WHERE "itemId" = ${itemId}
+      AND ("locationId" = ${locationId} OR "sourceLocationId" = ${locationId} OR "destinationLocationId" = ${locationId})
+  `
+  return new Prisma.Decimal(row.balance)
+}
+
+async function assertLocationAccess(tx, user, locationId) {
+  if (user.role === 'MANAGER') return
+  const assignment = await tx.staffLocation.findUnique({
+    where: { userId_locationId: { userId: user.id, locationId } },
+    select: { userId: true },
+  })
+  if (!assignment) throw new InventoryRuleError(403, 'You can only record stock at locations assigned to you.')
+}
+
+function parseMovement(body, role) {
+  if (!body) return { error: 'Request body must be a JSON object.' }
+  const kind = typeof body.kind === 'string' ? body.kind.toUpperCase() : ''
+  if (!['RECEIPT', 'ISSUE', 'TRANSFER', 'ADJUSTMENT'].includes(kind)) {
+    return { error: 'kind must be receipt, issue, transfer, or adjustment.' }
+  }
+  if (kind === 'ADJUSTMENT' && role !== 'MANAGER') {
+    return { error: 'Only managers can record stock adjustments.' , status: 403 }
+  }
+
+  const itemId = cleanText(body.itemId, 100, { required: true })
+  const quantity = decimalValue(body.quantity)
+  if (!itemId || !quantity) return { error: 'Provide a valid itemId and a positive quantity (up to 3 decimal places).' }
+
+  const movement = { itemId, kind, quantity }
+  if (kind === 'TRANSFER') {
+    movement.sourceLocationId = cleanText(body.sourceLocationId, 100, { required: true })
+    movement.destinationLocationId = cleanText(body.destinationLocationId, 100, { required: true })
+    if (!movement.sourceLocationId || !movement.destinationLocationId) {
+      return { error: 'A transfer needs both sourceLocationId and destinationLocationId.' }
+    }
+    if (movement.sourceLocationId === movement.destinationLocationId) {
+      return { error: 'Source and destination locations must be different.' }
+    }
+  } else {
+    movement.locationId = cleanText(body.locationId, 100, { required: true })
+    if (!movement.locationId) return { error: 'A locationId is required for this movement.' }
+  }
+
+  if (kind === 'ADJUSTMENT') {
+    movement.adjustmentDirection = typeof body.adjustmentDirection === 'string'
+      ? body.adjustmentDirection.toUpperCase()
+      : ''
+    movement.reason = cleanText(body.reason, 500, { required: true })
+    if (!['INCREASE', 'DECREASE'].includes(movement.adjustmentDirection) || !movement.reason) {
+      return { error: 'An adjustment needs an increase/decrease direction and a reason (up to 500 characters).' }
+    }
+  }
+
+  return { movement }
+}
+
+async function writeMovement(user, movement) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const item = await tx.item.findUnique({ where: { id: movement.itemId }, select: { id: true, archivedAt: true } })
+        if (!item) throw new InventoryRuleError(404, 'Item not found.')
+        if (item.archivedAt) throw new InventoryRuleError(409, 'Archived items cannot receive new stock movements.')
+
+        const locations = movement.kind === 'TRANSFER'
+          ? [movement.sourceLocationId, movement.destinationLocationId]
+          : [movement.locationId]
+        for (const locationId of locations) {
+          const exists = await tx.location.findUnique({ where: { id: locationId }, select: { id: true } })
+          if (!exists) throw new InventoryRuleError(404, 'Location not found.')
+          await assertLocationAccess(tx, user, locationId)
+        }
+
+        const sourceLocationId = movement.kind === 'TRANSFER'
+          ? movement.sourceLocationId
+          : movement.locationId
+        const decreasesStock = movement.kind === 'ISSUE'
+          || movement.kind === 'TRANSFER'
+          || (movement.kind === 'ADJUSTMENT' && movement.adjustmentDirection === 'DECREASE')
+
+        if (decreasesStock) {
+          const available = await getLocationBalance(tx, item.id, sourceLocationId)
+          if (available.lt(movement.quantity)) {
+            throw new InventoryRuleError(409, `Not enough stock at the source location. Available: ${available.toString()}.`)
+          }
+        }
+
+        const created = await tx.stockMovement.create({
+          data: { ...movement, recordedById: user.id },
+          include: {
+            recordedBy: { select: { id: true, name: true } },
+            location: { select: { id: true, name: true } },
+            sourceLocation: { select: { id: true, name: true } },
+            destinationLocation: { select: { id: true, name: true } },
+          },
+        })
+
+        const balances = {}
+        for (const locationId of locations) {
+          balances[locationId] = (await getLocationBalance(tx, item.id, locationId)).toString()
+        }
+        return { movement: created, balances }
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+    } catch (error) {
+      if (error instanceof InventoryRuleError) throw error
+      if (error.code === 'P2034' && attempt < 3) continue
+      if (error.code === 'P2034') {
+        throw new InventoryRuleError(409, 'Stock changed at the same time. Please retry the movement.')
+      }
+      throw error
+    }
+  }
+}
+
+export async function createMovement(request, response) {
+  const parsed = parseMovement(objectBody(request.body), request.user.role)
+  if (parsed.error) return response.status(parsed.status ?? 400).json({ error: parsed.error })
+
+  try {
+    const result = await writeMovement(request.user, parsed.movement)
+    return response.status(201).json(result)
+  } catch (error) {
+    if (error instanceof InventoryRuleError) return response.status(error.status).json({ error: error.message })
+    return handlePrismaError(error, response)
+  }
+}
+
+export async function getItemMovements(request, response) {
+  const options = parseListOptions(request.query)
+  if (!options) return sendValidationError(response, 'Use a positive page and a pageSize between 1 and 100.')
+  const item = await prisma.item.findUnique({ where: { id: request.params.itemId }, select: { id: true } })
+  if (!item) return response.status(404).json({ error: 'Item not found.' })
+
+  const where = { itemId: item.id }
+  if (request.user.role === 'STAFF') {
+    const assignments = await prisma.staffLocation.findMany({
+      where: { userId: request.user.id },
+      select: { locationId: true },
+    })
+    const ids = assignments.map(({ locationId }) => locationId)
+    where.OR = [
+      { locationId: { in: ids } },
+      { sourceLocationId: { in: ids } },
+      { destinationLocationId: { in: ids } },
+    ]
+  }
+
+  const [total, movements] = await prisma.$transaction([
+    prisma.stockMovement.count({ where }),
+    prisma.stockMovement.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: (options.page - 1) * options.pageSize,
+      take: options.pageSize,
+      include: {
+        recordedBy: { select: { id: true, name: true } },
+        location: { select: { id: true, name: true } },
+        sourceLocation: { select: { id: true, name: true } },
+        destinationLocation: { select: { id: true, name: true } },
+      },
+    }),
+  ])
+  return response.json({ movements, page: options.page, pageSize: options.pageSize, total })
+}
+
+export async function getItemStock(request, response) {
+  const item = await prisma.item.findUnique({
+    where: { id: request.params.itemId },
+    select: { id: true, name: true, sku: true, unitOfMeasure: true },
+  })
+  if (!item) return response.status(404).json({ error: 'Item not found.' })
+
+  const where = request.user.role === 'MANAGER'
+    ? {}
+    : { assignments: { some: { userId: request.user.id } } }
+  const locations = await prisma.location.findMany({ where, orderBy: { name: 'asc' }, select: { id: true, name: true } })
+  const stock = []
+  for (const location of locations) {
+    stock.push({ ...location, quantity: (await getLocationBalance(prisma, item.id, location.id)).toString() })
+  }
+
+  return response.json({ item, stock })
+}
+
+export async function addItemNote(request, response) {
+  const body = objectBody(request.body)
+  const note = cleanText(body?.note, 2000, { required: true })
+  if (!note) return sendValidationError(response, 'A note is required (up to 2,000 characters).')
+  const item = await prisma.item.findUnique({ where: { id: request.params.itemId }, select: { id: true } })
+  if (!item) return response.status(404).json({ error: 'Item not found.' })
+
+  const event = await prisma.itemHistory.create({
+    data: { itemId: item.id, actorId: request.user.id, kind: 'NOTE', note },
+    select: { id: true, kind: true, note: true, createdAt: true, actor: { select: { id: true, name: true } } },
+  })
+  return response.status(201).json({ event })
+}
+
+export async function getItemHistory(request, response) {
+  const options = parseListOptions(request.query)
+  if (!options) return sendValidationError(response, 'Use a positive page and a pageSize between 1 and 100.')
+  const item = await prisma.item.findUnique({ where: { id: request.params.itemId }, select: { id: true } })
+  if (!item) return response.status(404).json({ error: 'Item not found.' })
+
+  const [total, events] = await prisma.$transaction([
+    prisma.itemHistory.count({ where: { itemId: item.id } }),
+    prisma.itemHistory.findMany({
+      where: { itemId: item.id },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: (options.page - 1) * options.pageSize,
+      take: options.pageSize,
+      include: { actor: { select: { id: true, name: true } } },
+    }),
+  ])
+  return response.json({ events, page: options.page, pageSize: options.pageSize, total })
+}
