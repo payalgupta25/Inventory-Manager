@@ -1,5 +1,6 @@
 import { Link } from 'react-router'
 import Brand from '../components/Brand'
+import { ThemeToggle } from '../components/ThemeContext'
 
 function HomePage() {
   return (
@@ -7,6 +8,7 @@ function HomePage() {
       <header className="site-header">
         <Brand />
         <nav className="site-nav" aria-label="Main navigation">
+          <ThemeToggle />
           <Link className="nav-signin" to="/login">Sign in</Link>
           <Link className="button button-dark nav-signup" to="/signup">Create account</Link>
         </nav>

@@ -1,0 +1,128 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useOutletContext, useParams } from 'react-router'
+import { addItemNote, getItemDetails, getItemHistory, getItemMovements, getItemStock } from '../api'
+import Icon from '../components/Icon'
+
+function formatQuantity(value) {
+  const number = Number(value)
+  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(number)
+}
+
+function formatDate(value) {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+}
+
+function movementLabel(movement) {
+  if (movement.kind === 'RECEIPT') return `Received at ${movement.location.name}`
+  if (movement.kind === 'ISSUE') return `Used at ${movement.location.name}`
+  if (movement.kind === 'TRANSFER') return `Moved from ${movement.sourceLocation.name} to ${movement.destinationLocation.name}`
+  return `${movement.adjustmentDirection === 'INCREASE' ? 'Added' : 'Reduced'} at ${movement.location.name}`
+}
+
+export default function ItemDetailPage() {
+  const { itemId } = useParams()
+  const { user } = useOutletContext()
+  const manager = user.role === 'MANAGER'
+  const [item, setItem] = useState(null)
+  const [stock, setStock] = useState([])
+  const [tab, setTab] = useState('movements')
+  const [events, setEvents] = useState([])
+  const [eventPage, setEventPage] = useState(1)
+  const [eventTotal, setEventTotal] = useState(0)
+  const [note, setNote] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [savingNote, setSavingNote] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const pageSize = 25
+
+  async function loadItem() {
+    setLoading(true)
+    setError('')
+    try {
+      const [itemResult, stockResult] = await Promise.all([getItemDetails(itemId), getItemStock(itemId)])
+      setItem(itemResult.item)
+      setStock(stockResult.stock)
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function loadEvents() {
+    if (!item) return
+    try {
+      const result = tab === 'movements'
+        ? await getItemMovements(itemId, { page: eventPage, pageSize })
+        : await getItemHistory(itemId, { page: eventPage, pageSize })
+      setEvents(tab === 'movements' ? result.movements : result.events)
+      setEventTotal(result.total)
+    } catch (requestError) {
+      setError(requestError.message)
+    }
+  }
+
+  useEffect(() => { loadItem() }, [itemId])
+  useEffect(() => { loadEvents() }, [itemId, tab, eventPage, item?.id])
+  useEffect(() => { setEventPage(1) }, [tab])
+
+  const totalOnHand = useMemo(() => {
+    const thousandths = stock.reduce((total, location) => total + Math.round(Number(location.quantity) * 1000), 0)
+    return formatQuantity(thousandths / 1000)
+  }, [stock])
+
+  async function submitNote(event) {
+    event.preventDefault()
+    setSavingNote(true)
+    setError('')
+    try {
+      await addItemNote(itemId, note)
+      setNote('')
+      setNotice('Note added to the item timeline.')
+      setTab('history')
+      setEventPage(1)
+      await loadEvents()
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setSavingNote(false)
+    }
+  }
+
+  if (loading) return <div className="table-loading"><span className="loading-orb" /><span>Opening item history…</span></div>
+  if (!item) return <div className="inline-alert error-message" role="alert">{error || 'This item could not be found.'}<Link to="/dashboard/items">Back to items</Link></div>
+
+  return (
+    <div className="page-stack">
+      <Link className="back-to-list" to="/dashboard/items">← Back to items</Link>
+      <section className="item-detail-hero">
+        <div className="item-detail-copy"><span className="eyebrow">{item.category.name.toUpperCase()} · SKU {item.sku}</span><h1>{item.name}</h1><p>{item.description || 'No description added yet.'}</p><div className="item-detail-tags"><span className="unit-tag">Measured in <strong>{item.unitOfMeasure}</strong></span><span className={item.archivedAt ? 'status-pill status-muted' : 'status-pill status-active'}>{item.archivedAt ? 'Archived' : 'Active'}</span></div></div>
+        <div className="item-onhand-summary"><span>ON HAND {manager ? 'ACROSS LOCATIONS' : 'AT YOUR LOCATIONS'}</span><strong>{totalOnHand}</strong><small>{item.unitOfMeasure} total</small>{!item.archivedAt && <Link className="button button-light" to="/dashboard/move" state={{ itemId: item.id }}>Record stock<Icon name="arrow" size={15} /></Link>}</div>
+      </section>
+
+      {notice && <div className="inline-alert success-message" role="status"><Icon name="check" size={17} />{notice}<button className="alert-close" type="button" aria-label="Dismiss message" onClick={() => setNotice('')}><Icon name="close" size={15} /></button></div>}
+      {error && <div className="inline-alert error-message" role="alert">{error}</div>}
+
+      <section className="stock-by-location surface-card">
+        <div className="section-heading"><div><span className="eyebrow">WHERE IT IS</span><h2>Stock by location</h2></div><span className="stock-summary-note">Reorder point: <strong>{formatQuantity(item.reorderLevel)} {item.unitOfMeasure}</strong></span></div>
+        {stock.length ? <div className="location-stock-grid">{stock.map((location) => <article className="location-stock-card" key={location.id}><span className="location-stock-icon"><Icon name="pin" size={16} /></span><span className="location-stock-name">{location.name}</span><strong>{formatQuantity(location.quantity)}</strong><small>{item.unitOfMeasure}</small></article>)}</div>
+          : <div className="quiet-empty">No locations are assigned to your account yet. Ask your manager to assign one.</div>}
+      </section>
+
+      <section className="surface-card history-card">
+        <div className="history-header"><div><span className="eyebrow">A RECORD YOU CAN TRUST</span><h2>Item history</h2><p>Movements and notes stay in the record for everyone who needs them.</p></div><div className="history-tabs" role="tablist" aria-label="Item history"><button type="button" role="tab" aria-selected={tab === 'movements'} className={tab === 'movements' ? 'selected' : ''} onClick={() => setTab('movements')}>Stock movements</button><button type="button" role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'selected' : ''} onClick={() => setTab('history')}>Changes & notes</button></div></div>
+        {tab === 'movements' ? (
+          events.length ? <div className="timeline">{events.map((movement) => <article className="timeline-entry" key={movement.id}><span className={`timeline-dot movement-${movement.kind.toLowerCase()}`}><Icon name={movement.kind === 'RECEIPT' ? 'plus' : movement.kind === 'TRANSFER' ? 'movement' : 'items'} size={15} /></span><div className="timeline-entry-main"><div className="timeline-entry-title"><strong>{movementLabel(movement)}</strong><span className={`movement-tag movement-tag-${movement.kind.toLowerCase()}`}>{movement.kind.toLowerCase()}</span></div><p>{movement.recordedBy.name} recorded {formatQuantity(movement.quantity)} {item.unitOfMeasure}{movement.reason ? ` · ${movement.reason}` : ''}</p><time>{formatDate(movement.createdAt)}</time></div></article>)}</div>
+            : <div className="quiet-empty">No stock movements yet. When someone records one, it will appear here.</div>
+        ) : (
+          events.length ? <div className="timeline">{events.map((event) => <article className="timeline-entry" key={event.id}><span className={`timeline-dot ${event.kind === 'NOTE' ? 'timeline-note' : 'timeline-change'}`}><Icon name={event.kind === 'NOTE' ? 'items' : 'check'} size={15} /></span><div className="timeline-entry-main"><div className="timeline-entry-title"><strong>{event.kind === 'CREATED' ? 'Item added to the catalog' : event.kind === 'NOTE' ? 'A note was added' : `${event.fieldName} updated`}</strong></div>{event.kind === 'NOTE' ? <p className="timeline-note-copy">{event.note}</p> : event.kind === 'FIELD_CHANGE' ? <p>{event.oldValue ?? '—'} <span className="change-arrow">→</span> {event.newValue ?? '—'}</p> : null}<p className="timeline-byline">{event.actor.name} · {formatDate(event.createdAt)}</p></div></article>)}</div>
+            : <div className="quiet-empty">The item timeline is empty.</div>
+        )}
+        {eventTotal > pageSize && <div className="pagination"><span>{eventTotal} recorded {tab === 'movements' ? 'movements' : 'events'}</span><div><button type="button" className="button button-outline button-small" disabled={eventPage <= 1} onClick={() => setEventPage((page) => page - 1)}>Newer</button><span className="page-indicator">{eventPage} / {Math.ceil(eventTotal / pageSize)}</span><button type="button" className="button button-outline button-small" disabled={eventPage >= Math.ceil(eventTotal / pageSize)} onClick={() => setEventPage((page) => page + 1)}>Older</button></div></div>}
+      </section>
+
+      <form className="note-composer surface-card" onSubmit={submitNote}><span className="note-composer-icon"><Icon name="items" size={18} /></span><div className="note-composer-field"><label htmlFor="item-note">Leave a note for the next person</label><textarea id="item-note" value={note} onChange={(event) => setNote(event.target.value)} rows="2" maxLength="2000" placeholder="For example: This item is stored on the upper shelf." /></div><button className="button button-green" type="submit" disabled={savingNote || !note.trim()}>{savingNote ? 'Adding…' : 'Add note'}</button></form>
+    </div>
+  )
+}

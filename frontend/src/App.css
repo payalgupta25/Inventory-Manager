@@ -119,7 +119,7 @@ a {
 
 .button:disabled {
   opacity: 0.65;
-  cursor: wait;
+  cursor: not-allowed;
 }
 
 .button-dark {

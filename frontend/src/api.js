@@ -25,7 +25,9 @@ async function apiRequest(path, method, body, token) {
   }
 
   if (!response.ok) {
-    throw new Error(result.error || 'The request could not be completed.')
+    const error = new Error(result.error || 'The request could not be completed.')
+    error.status = response.status
+    throw error
   }
 
   return result
@@ -45,6 +47,90 @@ export function getCurrentUser(token) {
 
 export function logoutAccount(token) {
   return apiRequest('/auth/logout', 'POST', null, token)
+}
+
+function inventoryRequest(path, method = 'GET', body = null) {
+  return apiRequest(`/inventory${path}`, method, body, getToken())
+}
+
+export function getCategories() {
+  return inventoryRequest('/categories')
+}
+
+export function createCategory(name) {
+  return inventoryRequest('/categories', 'POST', { name })
+}
+
+export function getLocations() {
+  return inventoryRequest('/locations')
+}
+
+export function createLocation(name) {
+  return inventoryRequest('/locations', 'POST', { name })
+}
+
+export function getStaff() {
+  return inventoryRequest('/staff')
+}
+
+export function setStaffLocations(userId, locationIds) {
+  return inventoryRequest(`/staff/${encodeURIComponent(userId)}/locations`, 'PUT', { locationIds })
+}
+
+export function getItems(filters = {}) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== '' && value !== null && value !== undefined) query.set(key, String(value))
+  }
+  return inventoryRequest(`/items${query.size ? `?${query}` : ''}`)
+}
+
+export function createItem(item) {
+  return inventoryRequest('/items', 'POST', item)
+}
+
+export function getItemDetails(itemId) {
+  return inventoryRequest(`/items/${encodeURIComponent(itemId)}`)
+}
+
+export function updateItem(itemId, changes) {
+  return inventoryRequest(`/items/${encodeURIComponent(itemId)}`, 'PATCH', changes)
+}
+
+export function archiveItem(itemId) {
+  return inventoryRequest(`/items/${encodeURIComponent(itemId)}/archive`, 'POST', {})
+}
+
+export function restoreItem(itemId) {
+  return inventoryRequest(`/items/${encodeURIComponent(itemId)}/restore`, 'POST', {})
+}
+
+export function getItemStock(itemId) {
+  return inventoryRequest(`/items/${encodeURIComponent(itemId)}/stock`)
+}
+
+export function getItemMovements(itemId, filters = {}) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== '' && value !== null && value !== undefined) query.set(key, String(value))
+  }
+  return inventoryRequest(`/items/${encodeURIComponent(itemId)}/movements${query.size ? `?${query}` : ''}`)
+}
+
+export function getItemHistory(itemId, filters = {}) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== '' && value !== null && value !== undefined) query.set(key, String(value))
+  }
+  return inventoryRequest(`/items/${encodeURIComponent(itemId)}/history${query.size ? `?${query}` : ''}`)
+}
+
+export function addItemNote(itemId, note) {
+  return inventoryRequest(`/items/${encodeURIComponent(itemId)}/notes`, 'POST', { note })
+}
+
+export function recordMovement(movement) {
+  return inventoryRequest('/movements', 'POST', movement)
 }
 
 export function saveToken(token) {
