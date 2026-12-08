@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useOutletContext, useParams } from 'react-router'
-import { addItemNote, getItemDetails, getItemHistory, getItemMovements, getItemStock } from '../api'
+import { addItemNote, getItemDetails, getItemHistory, getItemMovements, getItemStock, getLowStockAlerts, setItemLocationReorderLevel } from '../api'
 import Icon from '../components/Icon'
 
 function formatQuantity(value) {
@@ -25,6 +25,7 @@ export default function ItemDetailPage() {
   const manager = user.role === 'MANAGER'
   const [item, setItem] = useState(null)
   const [stock, setStock] = useState([])
+  const [thresholdDrafts, setThresholdDrafts] = useState({})
   const [tab, setTab] = useState('movements')
   const [events, setEvents] = useState([])
   const [eventPage, setEventPage] = useState(1)
@@ -32,6 +33,7 @@ export default function ItemDetailPage() {
   const [note, setNote] = useState('')
   const [loading, setLoading] = useState(true)
   const [savingNote, setSavingNote] = useState(false)
+  const [savingThreshold, setSavingThreshold] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const pageSize = 25
@@ -43,6 +45,7 @@ export default function ItemDetailPage() {
       const [itemResult, stockResult] = await Promise.all([getItemDetails(itemId), getItemStock(itemId)])
       setItem(itemResult.item)
       setStock(stockResult.stock)
+      setThresholdDrafts(Object.fromEntries(stockResult.stock.map((place) => [place.id, place.reorderLevel])))
     } catch (requestError) {
       setError(requestError.message)
     } finally {
@@ -90,6 +93,28 @@ export default function ItemDetailPage() {
     }
   }
 
+  async function saveThreshold(event, place, useDefault = false) {
+    event?.preventDefault()
+    setSavingThreshold(place.id)
+    setError('')
+    setNotice('')
+    try {
+      const result = await setItemLocationReorderLevel(itemId, place.id, useDefault
+        ? { useDefault: true }
+        : { reorderLevel: thresholdDrafts[place.id] })
+      setStock((current) => current.map((entry) => entry.id === place.id
+        ? { ...entry, reorderLevel: result.reorderLevel, usesDefaultReorderLevel: result.usesDefaultReorderLevel, quantity: result.quantity }
+        : entry))
+      setThresholdDrafts((current) => ({ ...current, [place.id]: result.reorderLevel }))
+      setNotice(`Reorder point for ${place.name} saved.`)
+      getLowStockAlerts().then((alertResult) => window.dispatchEvent(new CustomEvent('stockroom-alert-count', { detail: alertResult }))).catch(() => {})
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setSavingThreshold('')
+    }
+  }
+
   if (loading) return <div className="table-loading"><span className="loading-orb" /><span>Opening item history…</span></div>
   if (!item) return <div className="inline-alert error-message" role="alert">{error || 'This item could not be found.'}<Link to="/dashboard/items">Back to items</Link></div>
 
@@ -105,8 +130,21 @@ export default function ItemDetailPage() {
       {error && <div className="inline-alert error-message" role="alert">{error}</div>}
 
       <section className="stock-by-location surface-card">
-        <div className="section-heading"><div><span className="eyebrow">WHERE IT IS</span><h2>Stock by location</h2></div><span className="stock-summary-note">Reorder point: <strong>{formatQuantity(item.reorderLevel)} {item.unitOfMeasure}</strong></span></div>
-        {stock.length ? <div className="location-stock-grid">{stock.map((location) => <article className="location-stock-card" key={location.id}><span className="location-stock-icon"><Icon name="pin" size={16} /></span><span className="location-stock-name">{location.name}</span><strong>{formatQuantity(location.quantity)}</strong><small>{item.unitOfMeasure}</small></article>)}</div>
+        <div className="section-heading"><div><span className="eyebrow">WHERE IT IS</span><h2>Stock by location</h2></div><span className="stock-summary-note">Default reorder point: <strong>{formatQuantity(item.reorderLevel)} {item.unitOfMeasure}</strong></span></div>
+        {stock.length ? <div className="location-stock-grid">{stock.map((location) => {
+          const isLow = Number(location.reorderLevel) > 0 && Number(location.quantity) < Number(location.reorderLevel)
+          return <article className={`location-stock-card${isLow ? ' location-stock-low' : ''}`} key={location.id}>
+            <span className="location-stock-icon"><Icon name={isLow ? 'alert' : 'pin'} size={16} /></span><span className="location-stock-name">{location.name}</span>
+            {isLow && <span className="location-low-tag">Low</span>}
+            <strong>{formatQuantity(location.quantity)}</strong><small>{item.unitOfMeasure}</small>
+            <div className="location-threshold-summary">Reorder at <strong>{formatQuantity(location.reorderLevel)}</strong>{location.usesDefaultReorderLevel && <span>· default</span>}</div>
+            {manager && !item.archivedAt && <form className="location-threshold-form" onSubmit={(event) => saveThreshold(event, location)}>
+              <label htmlFor={`reorder-${location.id}`}>Reorder point</label>
+              <div><input id={`reorder-${location.id}`} type="number" min="0" step="0.001" required value={thresholdDrafts[location.id] ?? location.reorderLevel} onChange={(event) => setThresholdDrafts((current) => ({ ...current, [location.id]: event.target.value }))} /><button className="button button-outline button-small" type="submit" disabled={savingThreshold === location.id}>{savingThreshold === location.id ? 'Saving…' : 'Save'}</button></div>
+              {!location.usesDefaultReorderLevel && <button className="threshold-reset" type="button" disabled={savingThreshold === location.id} onClick={() => saveThreshold(null, location, true)}>Use item default ({formatQuantity(item.reorderLevel)})</button>}
+            </form>}
+          </article>
+        })}</div>
           : <div className="quiet-empty">No locations are assigned to your account yet. Ask your manager to assign one.</div>}
       </section>
 

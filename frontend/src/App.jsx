@@ -7,6 +7,7 @@ import ItemsPage from './pages/ItemsPage'
 import ItemDetailPage from './pages/ItemDetailPage'
 import MovementPage from './pages/MovementPage'
 import LocationsTeamPage from './pages/LocationsTeamPage'
+import AlertsPage from './pages/AlertsPage'
 import { ManagerOnly, WorkspaceLayout } from './components/WorkspaceLayout'
 import './workspace.css'
 import './App.css'
@@ -26,6 +27,7 @@ function App() {
           <Route path="items" element={<ItemsPage />} />
           <Route path="items/:itemId" element={<ItemDetailPage />} />
           <Route path="move" element={<MovementPage />} />
+          <Route path="alerts" element={<ManagerOnly><AlertsPage /></ManagerOnly>} />
           <Route path="locations" element={<ManagerOnly><LocationsTeamPage /></ManagerOnly>} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

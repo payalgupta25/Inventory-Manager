@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router'
-import { clearToken, getCurrentUser, getToken, logoutAccount } from '../api'
+import { clearToken, getCurrentUser, getLowStockAlerts, getToken, logoutAccount } from '../api'
 import Brand from './Brand'
 import Icon from './Icon'
 import { ThemeToggle } from './ThemeContext'
+import AlertSoundToggle, { isAlertSoundEnabled, playAlertSound } from './AlertSound'
 
 function LoadingWorkspace() {
   return <main className="workspace-loading"><span className="loading-orb" /><p>Opening your stockroom…</p></main>
@@ -16,6 +17,9 @@ export function WorkspaceLayout() {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(Boolean(token))
   const [loadError, setLoadError] = useState('')
+  const [alertCount, setAlertCount] = useState(0)
+  const faviconHref = useRef(null)
+  const activeAlertKeys = useRef(null)
 
   const loadUser = useCallback(async () => {
     if (!token) return
@@ -37,6 +41,53 @@ export function WorkspaceLayout() {
   }, [location.pathname, navigate, token])
 
   useEffect(() => { loadUser() }, [loadUser])
+
+  useEffect(() => {
+    const icon = document.querySelector('link[rel~="icon"]')
+    faviconHref.current = icon?.href ?? null
+    return () => {
+      document.title = 'Stockroom'
+      if (icon && faviconHref.current) icon.href = faviconHref.current
+    }
+  }, [])
+
+  useEffect(() => {
+    if (user?.role !== 'MANAGER') {
+      setAlertCount(0)
+      return undefined
+    }
+    let live = true
+    const applySnapshot = (result) => {
+      const keys = new Set(result.alerts.map((alert) => `${alert.itemId}:${alert.locationId}`))
+      const previous = activeAlertKeys.current
+      if (previous && isAlertSoundEnabled(user.id) && [...keys].some((key) => !previous.has(key))) playAlertSound()
+      activeAlertKeys.current = keys
+      setAlertCount(result.count)
+    }
+    const refresh = () => getLowStockAlerts().then((result) => { if (live) applySnapshot(result) }).catch(() => {})
+    const updateFromPage = (event) => {
+      if (Array.isArray(event.detail?.alerts)) applySnapshot(event.detail)
+      else setAlertCount(Number(event.detail) || 0)
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 60_000)
+    window.addEventListener('stockroom-alert-count', updateFromPage)
+    return () => {
+      live = false
+      window.clearInterval(timer)
+      window.removeEventListener('stockroom-alert-count', updateFromPage)
+    }
+  }, [user?.id, user?.role])
+
+  useEffect(() => {
+    const isManager = user?.role === 'MANAGER'
+    document.title = isManager && alertCount > 0 ? `(${alertCount}) Stockroom` : 'Stockroom'
+    const icon = document.querySelector('link[rel~="icon"]')
+    if (icon && isManager && alertCount > 0) {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="18" fill="#285d49"/><path d="M32 15 49 25v18L32 53 15 43V25l17-10Z" fill="none" stroke="#f4f4e8" stroke-width="4"/><circle cx="50" cy="14" r="11" fill="#df584d" stroke="#fffefa" stroke-width="3"/></svg>'
+      icon.href = `data:image/svg+xml,${encodeURIComponent(svg)}`
+    } else if (icon && faviconHref.current) icon.href = faviconHref.current
+  }, [user?.role, alertCount])
 
   async function handleLogout() {
     try {
@@ -68,6 +119,7 @@ export function WorkspaceLayout() {
   const managerLinks = [
     { to: '/dashboard', label: 'Overview', icon: 'home', end: true },
     { to: '/dashboard/items', label: 'Items', icon: 'items' },
+    { to: '/dashboard/alerts', label: 'Alerts', icon: 'bell', count: alertCount },
     { to: '/dashboard/locations', label: 'Locations & team', icon: 'team' },
   ]
   const staffLinks = [
@@ -77,6 +129,7 @@ export function WorkspaceLayout() {
   const links = user.role === 'MANAGER' ? managerLinks : staffLinks
   const title = location.pathname.includes('/locations')
     ? 'Locations & team'
+    : location.pathname.includes('/alerts') ? 'Low stock alerts'
     : location.pathname.includes('/items/') ? 'Item details'
       : location.pathname.includes('/items') ? 'Items'
         : location.pathname.includes('/move') ? 'Record stock'
@@ -93,6 +146,7 @@ export function WorkspaceLayout() {
             <NavLink key={link.to} end={link.end} to={link.to} className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`}>
               <Icon name={link.icon} />
               <span>{link.label}</span>
+              {link.count > 0 && <span className="sidebar-alert-count">{link.count > 99 ? '99+' : link.count}</span>}
             </NavLink>
           ))}
           <NavLink to="/dashboard/move" className={({ isActive }) => `sidebar-link sidebar-link-action${isActive ? ' active' : ''}`}>
@@ -118,6 +172,7 @@ export function WorkspaceLayout() {
         <header className="workspace-topbar">
           <div className="topbar-context"><span className="topbar-overline">STOCKROOM</span><span className="topbar-divider">/</span><span>{title}</span></div>
           <div className="topbar-actions">
+            {user.role === 'MANAGER' && <AlertSoundToggle userId={user.id} />}
             <ThemeToggle />
             <span className={`role-pill ${user.role === 'MANAGER' ? 'role-manager' : 'role-staff'}`}>
               <span className="role-dot" />{user.role === 'MANAGER' ? 'Manager' : 'Staff'}

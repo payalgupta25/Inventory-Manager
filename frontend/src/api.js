@@ -65,6 +65,14 @@ export function getLocations() {
   return inventoryRequest('/locations')
 }
 
+export function getLowStockAlerts() {
+  return inventoryRequest('/alerts/low-stock')
+}
+
+export function dismissLowStockAlert(itemId, locationId) {
+  return inventoryRequest(`/alerts/low-stock/${encodeURIComponent(itemId)}/${encodeURIComponent(locationId)}/dismiss`, 'POST', {})
+}
+
 export function createLocation(name) {
   return inventoryRequest('/locations', 'POST', { name })
 }
@@ -107,6 +115,10 @@ export function restoreItem(itemId) {
 
 export function getItemStock(itemId) {
   return inventoryRequest(`/items/${encodeURIComponent(itemId)}/stock`)
+}
+
+export function setItemLocationReorderLevel(itemId, locationId, options) {
+  return inventoryRequest(`/items/${encodeURIComponent(itemId)}/locations/${encodeURIComponent(locationId)}/reorder-level`, 'PUT', options)
 }
 
 export function getItemMovements(itemId, filters = {}) {

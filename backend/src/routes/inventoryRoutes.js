@@ -6,16 +6,19 @@ import {
   createItem,
   createLocation,
   createMovement,
+  dismissLowStockAlert,
   addItemNote,
   getItemHistory,
   getItemDetails,
   getItemMovements,
   getItemStock,
+  getLowStockAlerts,
   listCategories,
   listItems,
   listLocations,
   listStaff,
   replaceStaffLocations,
+  setItemLocationReorderLevel,
   setItemArchived,
   updateItem,
 } from '../controllers/inventoryController.js'
@@ -31,6 +34,8 @@ router.get('/locations', listLocations)
 router.post('/locations', authorizeRole('MANAGER'), createLocation)
 router.get('/staff', authorizeRole('MANAGER'), listStaff)
 router.put('/staff/:userId/locations', authorizeRole('MANAGER'), replaceStaffLocations)
+router.get('/alerts/low-stock', authorizeRole('MANAGER'), getLowStockAlerts)
+router.post('/alerts/low-stock/:itemId/:locationId/dismiss', authorizeRole('MANAGER'), dismissLowStockAlert)
 
 router.get('/items', listItems)
 router.get('/items/:itemId', getItemDetails)
@@ -45,6 +50,7 @@ router.post('/items/:itemId/restore', authorizeRole('MANAGER'), (request, _respo
   next()
 }, setItemArchived)
 router.get('/items/:itemId/stock', getItemStock)
+router.put('/items/:itemId/locations/:locationId/reorder-level', authorizeRole('MANAGER'), setItemLocationReorderLevel)
 router.get('/items/:itemId/movements', getItemMovements)
 router.get('/items/:itemId/history', getItemHistory)
 router.post('/items/:itemId/notes', addItemNote)

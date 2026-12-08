@@ -438,7 +438,7 @@ async function writeMovement(user, movement) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       return await prisma.$transaction(async (tx) => {
-        const item = await tx.item.findUnique({ where: { id: movement.itemId }, select: { id: true, archivedAt: true } })
+        const item = await tx.item.findUnique({ where: { id: movement.itemId }, select: { id: true, archivedAt: true, reorderLevel: true } })
         if (!item) throw new InventoryRuleError(404, 'Item not found.')
         if (item.archivedAt) throw new InventoryRuleError(409, 'Archived items cannot receive new stock movements.')
 
@@ -477,7 +477,18 @@ async function writeMovement(user, movement) {
 
         const balances = {}
         for (const locationId of locations) {
-          balances[locationId] = (await getLocationBalance(tx, item.id, locationId)).toString()
+          const balance = await getLocationBalance(tx, item.id, locationId)
+          balances[locationId] = balance.toString()
+          const threshold = await tx.itemLocationThreshold.findUnique({
+            where: { itemId_locationId: { itemId: item.id, locationId } },
+            select: { reorderLevel: true },
+          })
+          if (balance.gte(threshold?.reorderLevel ?? item.reorderLevel)) {
+            await tx.lowStockAlertState.updateMany({
+              where: { itemId: item.id, locationId, dismissedAt: { not: null } },
+              data: { dismissedAt: null, dismissedById: null },
+            })
+          }
         }
         return { movement: created, balances }
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
@@ -546,7 +557,7 @@ export async function getItemMovements(request, response) {
 export async function getItemStock(request, response) {
   const item = await prisma.item.findUnique({
     where: { id: request.params.itemId },
-    select: { id: true, name: true, sku: true, unitOfMeasure: true },
+    select: { id: true, name: true, sku: true, unitOfMeasure: true, reorderLevel: true },
   })
   if (!item) return response.status(404).json({ error: 'Item not found.' })
 
@@ -554,12 +565,162 @@ export async function getItemStock(request, response) {
     ? {}
     : { assignments: { some: { userId: request.user.id } } }
   const locations = await prisma.location.findMany({ where, orderBy: { name: 'asc' }, select: { id: true, name: true } })
+  const thresholds = await prisma.itemLocationThreshold.findMany({
+    where: { itemId: item.id, locationId: { in: locations.map(({ id }) => id) } },
+    select: { locationId: true, reorderLevel: true },
+  })
+  const thresholdByLocation = new Map(thresholds.map(({ locationId, reorderLevel }) => [locationId, reorderLevel]))
   const stock = []
   for (const location of locations) {
-    stock.push({ ...location, quantity: (await getLocationBalance(prisma, item.id, location.id)).toString() })
+    const thresholdOverride = thresholdByLocation.get(location.id)
+    stock.push({
+      ...location,
+      quantity: (await getLocationBalance(prisma, item.id, location.id)).toString(),
+      reorderLevel: (thresholdOverride ?? item.reorderLevel).toString(),
+      defaultReorderLevel: item.reorderLevel.toString(),
+      usesDefaultReorderLevel: !thresholdOverride,
+    })
   }
 
   return response.json({ item, stock })
+}
+
+export async function setItemLocationReorderLevel(request, response) {
+  const body = objectBody(request.body)
+  if (!body) return sendValidationError(response, 'Provide a valid reorder level or select the item default.')
+  const useDefault = body.useDefault === true
+  const reorderLevel = useDefault ? null : decimalValue(body.reorderLevel, { allowZero: true })
+  if (!useDefault && !reorderLevel) return sendValidationError(response, 'Reorder level must be a non-negative number with at most 3 decimal places.')
+
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const [item, location] = await Promise.all([
+        tx.item.findUnique({ where: { id: request.params.itemId }, select: { id: true, reorderLevel: true } }),
+        tx.location.findUnique({ where: { id: request.params.locationId }, select: { id: true, name: true } }),
+      ])
+      if (!item) return { error: 'Item not found.', status: 404 }
+      if (!location) return { error: 'Location not found.', status: 404 }
+
+      const key = { itemId_locationId: { itemId: item.id, locationId: location.id } }
+      const existing = await tx.itemLocationThreshold.findUnique({ where: key, select: { reorderLevel: true } })
+      const oldLevel = existing?.reorderLevel ?? item.reorderLevel
+      if (useDefault) await tx.itemLocationThreshold.deleteMany({ where: { itemId: item.id, locationId: location.id } })
+      else await tx.itemLocationThreshold.upsert({
+        where: key,
+        create: { itemId: item.id, locationId: location.id, reorderLevel },
+        update: { reorderLevel },
+      })
+
+      const newLevel = useDefault ? item.reorderLevel : reorderLevel
+      if (!oldLevel.equals(newLevel)) {
+        await tx.itemHistory.create({
+          data: {
+            itemId: item.id,
+            actorId: request.user.id,
+            kind: 'FIELD_CHANGE',
+            fieldName: 'Location reorder level',
+            oldValue: `${location.name}: ${oldLevel.toString()}`,
+            newValue: `${location.name}: ${newLevel.toString()}`,
+          },
+        })
+      }
+
+      const balance = await getLocationBalance(tx, item.id, location.id)
+      if (balance.gte(newLevel)) {
+        await tx.lowStockAlertState.updateMany({
+          where: { itemId: item.id, locationId: location.id, dismissedAt: { not: null } },
+          data: { dismissedAt: null, dismissedById: null },
+        })
+      }
+
+      return { reorderLevel: newLevel.toString(), usesDefaultReorderLevel: useDefault, quantity: balance.toString() }
+    })
+    if (result.error) return response.status(result.status).json({ error: result.error })
+    return response.json(result)
+  } catch (error) {
+    return handlePrismaError(error, response)
+  }
+}
+
+export async function getLowStockAlerts(_request, response) {
+  const rows = await prisma.$queryRaw`
+    SELECT
+      item."id" AS "itemId",
+      item."name" AS "itemName",
+      item."sku" AS "sku",
+      item."unitOfMeasure" AS "unitOfMeasure",
+      location."id" AS "locationId",
+      location."name" AS "locationName",
+      COALESCE(SUM(CASE
+        WHEN movement."kind" = 'RECEIPT'::"MovementKind" AND movement."locationId" = location."id" THEN movement."quantity"
+        WHEN movement."kind" = 'ISSUE'::"MovementKind" AND movement."locationId" = location."id" THEN -movement."quantity"
+        WHEN movement."kind" = 'ADJUSTMENT'::"MovementKind" AND movement."locationId" = location."id" AND movement."adjustmentDirection" = 'INCREASE'::"AdjustmentDirection" THEN movement."quantity"
+        WHEN movement."kind" = 'ADJUSTMENT'::"MovementKind" AND movement."locationId" = location."id" AND movement."adjustmentDirection" = 'DECREASE'::"AdjustmentDirection" THEN -movement."quantity"
+        WHEN movement."kind" = 'TRANSFER'::"MovementKind" AND movement."destinationLocationId" = location."id" THEN movement."quantity"
+        WHEN movement."kind" = 'TRANSFER'::"MovementKind" AND movement."sourceLocationId" = location."id" THEN -movement."quantity"
+        ELSE 0
+      END), 0)::text AS "quantity",
+      COALESCE(threshold."reorderLevel", item."reorderLevel")::text AS "reorderLevel",
+      state."dismissedAt" AS "dismissedAt"
+    FROM "Item" AS item
+    CROSS JOIN "Location" AS location
+    LEFT JOIN "ItemLocationThreshold" AS threshold
+      ON threshold."itemId" = item."id" AND threshold."locationId" = location."id"
+    LEFT JOIN "StockMovement" AS movement
+      ON movement."itemId" = item."id"
+      AND (movement."locationId" = location."id" OR movement."sourceLocationId" = location."id" OR movement."destinationLocationId" = location."id")
+    LEFT JOIN "LowStockAlertState" AS state
+      ON state."itemId" = item."id" AND state."locationId" = location."id"
+    WHERE item."archivedAt" IS NULL
+    GROUP BY item."id", location."id", threshold."reorderLevel", item."reorderLevel", state."dismissedAt"
+    HAVING COALESCE(SUM(CASE
+      WHEN movement."kind" = 'RECEIPT'::"MovementKind" AND movement."locationId" = location."id" THEN movement."quantity"
+      WHEN movement."kind" = 'ISSUE'::"MovementKind" AND movement."locationId" = location."id" THEN -movement."quantity"
+      WHEN movement."kind" = 'ADJUSTMENT'::"MovementKind" AND movement."locationId" = location."id" AND movement."adjustmentDirection" = 'INCREASE'::"AdjustmentDirection" THEN movement."quantity"
+      WHEN movement."kind" = 'ADJUSTMENT'::"MovementKind" AND movement."locationId" = location."id" AND movement."adjustmentDirection" = 'DECREASE'::"AdjustmentDirection" THEN -movement."quantity"
+      WHEN movement."kind" = 'TRANSFER'::"MovementKind" AND movement."destinationLocationId" = location."id" THEN movement."quantity"
+      WHEN movement."kind" = 'TRANSFER'::"MovementKind" AND movement."sourceLocationId" = location."id" THEN -movement."quantity"
+      ELSE 0
+    END), 0) < COALESCE(threshold."reorderLevel", item."reorderLevel")
+      AND COALESCE(threshold."reorderLevel", item."reorderLevel") > 0
+      AND state."dismissedAt" IS NULL
+    ORDER BY location."name", item."name"
+  `
+  const alerts = rows.map((row) => ({ ...row, quantity: String(row.quantity), reorderLevel: String(row.reorderLevel) }))
+  return response.json({ alerts, count: alerts.length })
+}
+
+export async function dismissLowStockAlert(request, response) {
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const [item, location] = await Promise.all([
+        tx.item.findUnique({ where: { id: request.params.itemId }, select: { id: true, archivedAt: true, reorderLevel: true } }),
+        tx.location.findUnique({ where: { id: request.params.locationId }, select: { id: true } }),
+      ])
+      if (!item || item.archivedAt) return { error: 'Active item not found.', status: 404 }
+      if (!location) return { error: 'Location not found.', status: 404 }
+
+      const override = await tx.itemLocationThreshold.findUnique({
+        where: { itemId_locationId: { itemId: item.id, locationId: location.id } },
+        select: { reorderLevel: true },
+      })
+      const threshold = override?.reorderLevel ?? item.reorderLevel
+      const balance = await getLocationBalance(tx, item.id, location.id)
+      if (threshold.lte(0) || balance.gte(threshold)) return { error: 'This item is no longer below its reorder level here.', status: 409 }
+
+      const state = await tx.lowStockAlertState.upsert({
+        where: { itemId_locationId: { itemId: item.id, locationId: location.id } },
+        create: { itemId: item.id, locationId: location.id, dismissedAt: new Date(), dismissedById: request.user.id },
+        update: { dismissedAt: new Date(), dismissedById: request.user.id },
+        select: { itemId: true, locationId: true, dismissedAt: true },
+      })
+      return { state }
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+    if (result.error) return response.status(result.status).json({ error: result.error })
+    return response.json({ dismissed: true, alert: result.state })
+  } catch (error) {
+    return handlePrismaError(error, response)
+  }
 }
 
 export async function addItemNote(request, response) {

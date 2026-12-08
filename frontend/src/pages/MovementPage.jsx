@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useOutletContext } from 'react-router'
-import { getItemStock, getItems, getLocations, recordMovement } from '../api'
+import { getItemStock, getItems, getLocations, getLowStockAlerts, recordMovement } from '../api'
 import Icon from '../components/Icon'
 
 const movementChoices = [
@@ -78,6 +78,7 @@ export default function MovementPage() {
       setSuccess(result)
       const updatedStock = await getItemStock(itemId)
       setStock(updatedStock.stock)
+      if (manager) getLowStockAlerts().then((alertResult) => window.dispatchEvent(new CustomEvent('stockroom-alert-count', { detail: alertResult }))).catch(() => {})
     } catch (requestError) {
       setError(requestError.message)
     } finally {

@@ -76,7 +76,8 @@ model Item {
   category      Category    @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   movements     StockMovement[]
   history       ItemHistory[]
-  lowStockAlert LowStockAlertState?
+  locationThresholds ItemLocationThreshold[]
+  lowStockAlerts LowStockAlertState[]
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 
@@ -90,6 +91,8 @@ model Location {
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
   assignments StaffLocation[]
+  itemThresholds ItemLocationThreshold[]
+  lowStockAlerts LowStockAlertState[]
   movements   StockMovement[] @relation("MovementLocation")
   transfersOut StockMovement[] @relation("TransferSource")
   transfersIn  StockMovement[] @relation("TransferDestination")
@@ -148,9 +151,26 @@ model ItemHistory {
 }
 
 model LowStockAlertState {
-  itemId      String    @id
-  dismissedAt DateTime?
-  item        Item      @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  itemId        String
+  locationId    String
+  dismissedAt   DateTime?
   dismissedById String?
-  dismissedBy User?     @relation(fields: [dismissedById], references: [id], onDelete: SetNull)
+  item          Item      @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  location      Location  @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  dismissedBy   User?     @relation(fields: [dismissedById], references: [id], onDelete: SetNull)
+
+  @@id([itemId, locationId])
+}
+
+model ItemLocationThreshold {
+  itemId      String
+  locationId  String
+  reorderLevel Decimal  @db.Decimal(12, 3)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  item        Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  location    Location @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@id([itemId, locationId])
+  @@index([locationId])
 }
