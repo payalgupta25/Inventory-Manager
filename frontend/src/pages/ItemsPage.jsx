@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useOutletContext, useSearchParams } from 'react-router'
 import { archiveItem, createCategory, createItem, getCategories, getItems, restoreItem, updateItem } from '../api'
 import Icon from '../components/Icon'
+import BulkInventoryModal from '../components/BulkInventoryModal'
 
 const PAGE_SIZE = 12
 
@@ -113,6 +114,7 @@ export default function ItemsPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [showBulkTools, setShowBulkTools] = useState(false)
 
   async function loadCategories() {
     const result = await getCategories()
@@ -131,6 +133,10 @@ export default function ItemsPage() {
     } finally {
       setLoading(false)
     }
+  }
+
+  async function refreshAfterImport() {
+    await Promise.all([loadItems(), loadCategories().catch((requestError) => setError(requestError.message))])
   }
 
   useEffect(() => { loadCategories().catch((requestError) => setError(requestError.message)) }, [])
@@ -174,7 +180,7 @@ export default function ItemsPage() {
 
   return (
     <div className="page-stack">
-      <div className="page-heading-row"><div><span className="eyebrow">THE SHARED CATALOG</span><h1>{manager ? 'Items' : 'Find an item'}</h1><p>{manager ? 'A clear list of what you keep, and the level that tells you when to replenish.' : 'Look up an item before you record what happened to it.'}</p></div>{manager && <div className="heading-actions"><button className="button button-outline" type="button" onClick={() => setShowCategoryForm(true)}><Icon name="plus" size={16} />Category</button><button className="button button-green" type="button" onClick={() => setItemEditor('new')}><Icon name="plus" size={16} />Add item</button></div>}</div>
+      <div className="page-heading-row"><div><span className="eyebrow">THE SHARED CATALOG</span><h1>{manager ? 'Items' : 'Find an item'}</h1><p>{manager ? 'A clear list of what you keep, and the level that tells you when to replenish.' : 'Look up an item before you record what happened to it.'}</p></div><div className="heading-actions"><button className="button button-outline" type="button" onClick={() => setShowBulkTools(true)}><Icon name="upload" size={16} />{manager ? 'Bulk tools' : 'Import receipts'}</button>{manager && <><button className="button button-outline" type="button" onClick={() => setShowCategoryForm(true)}><Icon name="plus" size={16} />Category</button><button className="button button-green" type="button" onClick={() => setItemEditor('new')}><Icon name="plus" size={16} />Add item</button></>}</div></div>
 
       {notice && <div className="inline-alert success-message" role="status"><Icon name="check" size={17} />{notice}<button type="button" className="alert-close" onClick={() => setNotice('')} aria-label="Dismiss message"><Icon name="close" size={15} /></button></div>}
       {error && <div className="inline-alert error-message" role="alert">{error}</div>}
@@ -214,6 +220,7 @@ export default function ItemsPage() {
 
       {itemEditor && <ItemForm item={itemEditor === 'new' ? null : itemEditor} categories={categories} onClose={closeItemForm} onSaved={savedItem} />}
       {showCategoryForm && <CategoryForm onClose={() => setShowCategoryForm(false)} onSaved={savedCategory} />}
+      {showBulkTools && <BulkInventoryModal manager={manager} onClose={() => setShowBulkTools(false)} onImported={refreshAfterImport} />}
     </div>
   )
 }

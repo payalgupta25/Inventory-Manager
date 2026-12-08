@@ -119,6 +119,7 @@ model StockMovement {
   locationId            String?
   sourceLocationId      String?
   destinationLocationId String?
+  importKey             String?             @unique @db.VarChar(120)
   recordedById          String
   createdAt             DateTime            @default(now())
   item                  Item                @relation(fields: [itemId], references: [id], onDelete: Restrict)

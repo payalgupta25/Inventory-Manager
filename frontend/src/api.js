@@ -73,6 +73,55 @@ export function getDashboardAnalytics() {
   return inventoryRequest('/dashboard/analytics')
 }
 
+async function sendCsvImport(path, csv, batchId = null) {
+  const headers = { 'Content-Type': 'text/csv; charset=utf-8' }
+  const token = getToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  if (batchId) headers['Idempotency-Key'] = batchId
+  let response
+  try {
+    response = await fetch(API_URL + `/inventory${path}`, { method: 'POST', headers, body: csv })
+  } catch {
+    throw new Error('Cannot reach the server. Your file was not confirmed; retry the same file with the same upload key.')
+  }
+  let result = {}
+  try { result = await response.json() } catch { result = {} }
+  if (!response.ok) {
+    const error = new Error(result.error || 'The CSV could not be processed.')
+    error.status = response.status
+    throw error
+  }
+  return result
+}
+
+export function importItemsCsv(csv) {
+  return sendCsvImport('/imports/items', csv)
+}
+
+export function importReceiptsCsv(csv, batchId) {
+  return sendCsvImport('/imports/receipts', csv, batchId)
+}
+
+export async function downloadStockCsv() {
+  const headers = {}
+  const token = getToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  let response
+  try {
+    response = await fetch(API_URL + '/inventory/exports/stock.csv', { headers })
+  } catch {
+    throw new Error('Cannot reach the server. Check that the backend is running.')
+  }
+  if (!response.ok) {
+    let result = {}
+    try { result = await response.json() } catch { result = {} }
+    const error = new Error(result.error || 'The stock export could not be downloaded.')
+    error.status = response.status
+    throw error
+  }
+  return response.blob()
+}
+
 export function dismissLowStockAlert(itemId, locationId) {
   return inventoryRequest(`/alerts/low-stock/${encodeURIComponent(itemId)}/${encodeURIComponent(locationId)}/dismiss`, 'POST', {})
 }

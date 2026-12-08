@@ -1,4 +1,4 @@
-import { Router } from 'express'
+import express, { Router } from 'express'
 import { authenticate } from '../middleware/authenticate.js'
 import { authorizeRole } from '../middleware/authorizeRole.js'
 import {
@@ -13,7 +13,10 @@ import {
   getItemMovements,
   getItemStock,
   getDashboardAnalytics,
+  exportStockCsv,
   getLowStockAlerts,
+  importItemsCsv,
+  importReceiptsCsv,
   listCategories,
   listItems,
   listLocations,
@@ -38,6 +41,9 @@ router.put('/staff/:userId/locations', authorizeRole('MANAGER'), replaceStaffLoc
 router.get('/dashboard/analytics', authorizeRole('MANAGER'), getDashboardAnalytics)
 router.get('/alerts/low-stock', authorizeRole('MANAGER'), getLowStockAlerts)
 router.post('/alerts/low-stock/:itemId/:locationId/dismiss', authorizeRole('MANAGER'), dismissLowStockAlert)
+router.post('/imports/items', authorizeRole('MANAGER'), express.text({ type: ['text/csv', 'text/plain'], limit: '1mb' }), importItemsCsv)
+router.post('/imports/receipts', express.text({ type: ['text/csv', 'text/plain'], limit: '1mb' }), importReceiptsCsv)
+router.get('/exports/stock.csv', authorizeRole('MANAGER'), exportStockCsv)
 
 router.get('/items', listItems)
 router.get('/items/:itemId', getItemDetails)

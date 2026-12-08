@@ -1,7 +1,9 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../config/prisma.js'
+import { CsvParseError, normalizeCsvHeader, parseCsv, toCsv } from '../utils/csv.js'
 
 const MAX_PAGE_SIZE = 100
+const MAX_IMPORT_ROWS = 500
 
 class InventoryRuleError extends Error {
   constructor(status, message) {
@@ -37,6 +39,56 @@ function decimalValue(value, { allowZero = false } = {}) {
 
 function sendValidationError(response, message) {
   return response.status(400).json({ error: message })
+}
+
+function parseImportFile(request, response, requiredHeaders, optionalHeaders = []) {
+  if (typeof request.body !== 'string') {
+    return { response: sendValidationError(response, 'Upload the CSV file as text/csv.') }
+  }
+  let parsed
+  try {
+    parsed = parseCsv(request.body, { maxRows: MAX_IMPORT_ROWS })
+  } catch (error) {
+    if (error instanceof CsvParseError) {
+      return { response: sendValidationError(response, `CSV line ${error.line}: ${error.message}`) }
+    }
+    throw error
+  }
+
+  const headers = parsed.header.map(normalizeCsvHeader)
+  if (headers.some((header) => !header)) return { response: sendValidationError(response, 'Every CSV column needs a header.') }
+  if (new Set(headers).size !== headers.length) return { response: sendValidationError(response, 'The CSV has duplicate column headers.') }
+  const missing = requiredHeaders.filter((header) => !headers.includes(header))
+  if (missing.length) return { response: sendValidationError(response, `Missing required column${missing.length === 1 ? '' : 's'}: ${missing.join(', ')}.`) }
+  const allowed = new Set([...requiredHeaders, ...optionalHeaders])
+  const unknown = headers.filter((header) => !allowed.has(header))
+  if (unknown.length) return { response: sendValidationError(response, `Unknown CSV column${unknown.length === 1 ? '' : 's'}: ${unknown.join(', ')}.`) }
+  if (!parsed.records.length) return { response: sendValidationError(response, 'Add at least one data row below the header.') }
+  return { headers, records: parsed.records }
+}
+
+function recordValues(headers, record) {
+  const values = Object.fromEntries(headers.map((header, index) => [header, record.values[index] ?? '']))
+  return values
+}
+
+function importKeyFor(request, line) {
+  const batchId = request.get('Idempotency-Key')
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(batchId ?? '')) return null
+  return `${batchId}:${line}`
+}
+
+function csvBatchId(request) {
+  return request.get('Idempotency-Key')
+}
+
+function summarizeImport(results) {
+  return {
+    total: results.length,
+    imported: results.filter((result) => result.status === 'imported').length,
+    skipped: results.filter((result) => result.status === 'skipped').length,
+    failed: results.filter((result) => result.status === 'failed').length,
+  }
 }
 
 function handlePrismaError(error, response) {
@@ -281,6 +333,106 @@ export async function createItem(request, response) {
   }
 }
 
+export async function importItemsCsv(request, response) {
+  const parsed = parseImportFile(request, response, ['sku', 'name', 'category', 'unitofmeasure', 'reorderlevel'], ['description'])
+  if (parsed.response) return parsed.response
+  const categories = await prisma.category.findMany({ select: { id: true, name: true } })
+  const categoriesByName = new Map()
+  for (const category of categories) {
+    const key = category.name.trim().toLowerCase()
+    categoriesByName.set(key, [...(categoriesByName.get(key) ?? []), category])
+  }
+
+  const results = []
+  const createdCategories = new Map()
+  for (const record of parsed.records) {
+    const values = recordValues(parsed.headers, record)
+    if (record.values.length > parsed.headers.length) {
+      results.push({ row: record.line, status: 'failed', message: 'This row has more values than the header contains.', values: record.values })
+      continue
+    }
+    const sku = cleanText(values.sku, 64, { required: true })?.toUpperCase()
+    const categoryName = cleanText(values.category, 60, { required: true })
+    const categoryMatches = categoryName ? categoriesByName.get(categoryName.toLowerCase()) ?? [] : []
+    if (!sku) {
+      results.push({ row: record.line, status: 'failed', message: 'SKU is required and must be at most 64 characters.', values: record.values })
+      continue
+    }
+    if (!categoryName) {
+      results.push({ row: record.line, status: 'failed', message: 'Category is required.', values: record.values })
+      continue
+    }
+    if (categoryMatches.length > 1) {
+      results.push({ row: record.line, status: 'failed', message: `Category “${categoryName}” is ambiguous; category names differ only by letter case.`, values: record.values })
+      continue
+    }
+
+    const validation = validateItemInput({
+      sku,
+      name: values.name,
+      description: values.description?.trim() || null,
+      unitOfMeasure: values.unitofmeasure,
+      reorderLevel: values.reorderlevel,
+      categoryId: categoryMatches[0]?.id ?? 'pending-category',
+    })
+    if (validation.error) {
+      results.push({ row: record.line, status: 'failed', message: validation.error, values: record.values })
+      continue
+    }
+    try {
+      let savedCategory
+      let categoryWasCreated = false
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const outcome = await prisma.$transaction(async (tx) => {
+            let category = categoryMatches[0]
+            if (!category) {
+              const matches = await tx.category.findMany({
+                where: { name: { equals: categoryName, mode: 'insensitive' } },
+                select: { id: true, name: true },
+              })
+              if (matches.length > 1) throw new InventoryRuleError(409, `Category “${categoryName}” is ambiguous; names differ only by letter case.`)
+              category = matches[0]
+            }
+            const created = !category
+            if (!category) category = await tx.category.create({ data: { name: categoryName }, select: { id: true, name: true } })
+            const item = await tx.item.create({ data: { ...validation.data, categoryId: category.id } })
+            await tx.itemHistory.create({ data: { itemId: item.id, actorId: request.user.id, kind: 'CREATED' } })
+            return { category, categoryWasCreated: created }
+          })
+          savedCategory = outcome.category
+          categoryWasCreated = outcome.categoryWasCreated
+          break
+        } catch (error) {
+          if (error.code !== 'P2002' || attempt > 0) throw error
+          const existingSku = await prisma.item.findUnique({ where: { sku }, select: { id: true } })
+          if (existingSku) throw error
+          const matches = await prisma.category.findMany({ where: { name: { equals: categoryName, mode: 'insensitive' } }, select: { id: true, name: true } })
+          if (matches.length !== 1) throw error
+          categoriesByName.set(categoryName.toLowerCase(), matches)
+        }
+      }
+      const categoryKey = savedCategory.name.toLowerCase()
+      categoriesByName.set(categoryKey, [savedCategory])
+      if (categoryWasCreated) createdCategories.set(categoryKey, savedCategory.name)
+      results.push({ row: record.line, status: 'imported', message: 'Item created.', values: record.values })
+    } catch (error) {
+      if (error.code === 'P2002') {
+        results.push({ row: record.line, status: 'failed', message: `SKU “${sku}” already exists; item imports never overwrite existing items.`, values: record.values })
+      } else if (error instanceof InventoryRuleError) {
+        results.push({ row: record.line, status: 'failed', message: error.message, values: record.values })
+      } else if (error.code === 'P2003') {
+        results.push({ row: record.line, status: 'failed', message: 'The category changed during import. Refresh and retry this row.', values: record.values })
+      } else {
+        console.error('CSV item import row failed:', error.name, error.code ?? 'NO_CODE')
+        results.push({ row: record.line, status: 'failed', message: 'The server could not save this row. You can retry the failed rows.', values: record.values })
+      }
+    }
+  }
+
+  return response.json({ headers: parsed.header, summary: summarizeImport(results), categoriesCreated: [...createdCategories.values()], results })
+}
+
 export async function updateItem(request, response) {
   const validation = validateItemInput(objectBody(request.body), { partial: true })
   if (validation.error) return sendValidationError(response, validation.error)
@@ -434,13 +586,16 @@ function parseMovement(body, role) {
   return { movement }
 }
 
-async function writeMovement(user, movement) {
+async function writeMovement(user, movement, importKey = null, expectedUnitOfMeasure = null) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       return await prisma.$transaction(async (tx) => {
-        const item = await tx.item.findUnique({ where: { id: movement.itemId }, select: { id: true, archivedAt: true, reorderLevel: true } })
+        const item = await tx.item.findUnique({ where: { id: movement.itemId }, select: { id: true, archivedAt: true, reorderLevel: true, unitOfMeasure: true } })
         if (!item) throw new InventoryRuleError(404, 'Item not found.')
         if (item.archivedAt) throw new InventoryRuleError(409, 'Archived items cannot receive new stock movements.')
+        if (expectedUnitOfMeasure && item.unitOfMeasure.toLowerCase() !== expectedUnitOfMeasure.toLowerCase()) {
+          throw new InventoryRuleError(409, 'The item unit changed during import. Refresh the template and retry this row.')
+        }
 
         const locations = movement.kind === 'TRANSFER'
           ? [movement.sourceLocationId, movement.destinationLocationId]
@@ -466,7 +621,7 @@ async function writeMovement(user, movement) {
         }
 
         const created = await tx.stockMovement.create({
-          data: { ...movement, recordedById: user.id },
+          data: { ...movement, ...(importKey ? { importKey } : {}), recordedById: user.id },
           include: {
             recordedBy: { select: { id: true, name: true } },
             location: { select: { id: true, name: true } },
@@ -514,6 +669,158 @@ export async function createMovement(request, response) {
     if (error instanceof InventoryRuleError) return response.status(error.status).json({ error: error.message })
     return handlePrismaError(error, response)
   }
+}
+
+export async function importReceiptsCsv(request, response) {
+  const parsed = parseImportFile(request, response, ['sku', 'location', 'quantity', 'unitofmeasure'])
+  if (parsed.response) return parsed.response
+  const batchHeader = csvBatchId(request)
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(batchHeader ?? '')) {
+    return sendValidationError(response, 'Send a UUID in the Idempotency-Key header. Reuse the same key only when retrying this exact file.')
+  }
+
+  const [items, locations, assignments] = await Promise.all([
+    prisma.item.findMany({ select: { id: true, sku: true, archivedAt: true, unitOfMeasure: true } }),
+    prisma.location.findMany({ select: { id: true, name: true } }),
+    request.user.role === 'STAFF'
+      ? prisma.staffLocation.findMany({ where: { userId: request.user.id }, select: { locationId: true } })
+      : Promise.resolve([]),
+  ])
+  const itemBySku = new Map(items.map((item) => [item.sku.toUpperCase(), item]))
+  const locationsByName = new Map()
+  for (const location of locations) {
+    const key = location.name.trim().toLowerCase()
+    locationsByName.set(key, [...(locationsByName.get(key) ?? []), location])
+  }
+  const allowedLocationIds = new Set(assignments.map(({ locationId }) => locationId))
+  const results = []
+
+  for (const record of parsed.records) {
+    const values = recordValues(parsed.headers, record)
+    if (record.values.length > parsed.headers.length) {
+      results.push({ row: record.line, status: 'failed', message: 'This row has more values than the header contains.', values: record.values })
+      continue
+    }
+    const sku = cleanText(values.sku, 64, { required: true })?.toUpperCase()
+    const locationName = cleanText(values.location, 100, { required: true })
+    const quantity = decimalValue(values.quantity)
+    if (!sku) {
+      results.push({ row: record.line, status: 'failed', message: 'SKU is required and must be at most 64 characters.', values: record.values })
+      continue
+    }
+    if (!locationName) {
+      results.push({ row: record.line, status: 'failed', message: 'Location is required.', values: record.values })
+      continue
+    }
+    if (!quantity) {
+      results.push({ row: record.line, status: 'failed', message: 'Quantity must be positive and have at most 3 decimal places.', values: record.values })
+      continue
+    }
+    const item = itemBySku.get(sku)
+    if (!item) {
+      results.push({ row: record.line, status: 'failed', message: `SKU “${sku}” was not found.`, values: record.values })
+      continue
+    }
+    const suppliedUnit = cleanText(values.unitofmeasure, 24, { required: true })
+    if (!suppliedUnit) {
+      results.push({ row: record.line, status: 'failed', message: 'Unit of measure is required and must be at most 24 characters.', values: record.values })
+      continue
+    }
+    if (suppliedUnit.toLowerCase() !== item.unitOfMeasure.toLowerCase()) {
+      results.push({ row: record.line, status: 'failed', message: `Unit mismatch: SKU “${sku}” uses “${item.unitOfMeasure}”.`, values: record.values })
+      continue
+    }
+    const locationMatches = locationsByName.get(locationName.toLowerCase()) ?? []
+    if (!locationMatches.length) {
+      results.push({ row: record.line, status: 'failed', message: `Location “${locationName}” was not found.`, values: record.values })
+      continue
+    }
+    if (locationMatches.length > 1) {
+      results.push({ row: record.line, status: 'failed', message: `Location “${locationName}” is ambiguous; names differ only by letter case.`, values: record.values })
+      continue
+    }
+    const location = locationMatches[0]
+    const importKey = importKeyFor(request, record.line)
+    const existingImport = await prisma.stockMovement.findUnique({
+      where: { importKey },
+      select: { itemId: true, kind: true, locationId: true, quantity: true },
+    })
+    if (existingImport) {
+      if (existingImport.itemId === item.id && existingImport.kind === 'RECEIPT' && existingImport.locationId === location.id && existingImport.quantity.equals(quantity)) {
+        results.push({ row: record.line, status: 'skipped', message: 'This receipt was already recorded by an earlier attempt.', values: record.values })
+      } else {
+        results.push({ row: record.line, status: 'failed', message: 'This upload key was already used for a different receipt. Start a new upload to change the row.', values: record.values })
+      }
+      continue
+    }
+    if (item.archivedAt) {
+      results.push({ row: record.line, status: 'failed', message: `SKU “${sku}” is archived and cannot receive stock.`, values: record.values })
+      continue
+    }
+    if (request.user.role === 'STAFF' && !allowedLocationIds.has(location.id)) {
+      results.push({ row: record.line, status: 'failed', message: `You are not assigned to “${location.name}”.`, values: record.values })
+      continue
+    }
+
+    try {
+      await writeMovement(request.user, { itemId: item.id, kind: 'RECEIPT', quantity, locationId: location.id }, importKey, suppliedUnit)
+      results.push({ row: record.line, status: 'imported', message: 'Receipt recorded in the stock ledger.', values: record.values })
+    } catch (error) {
+      if (error instanceof InventoryRuleError) {
+        results.push({ row: record.line, status: 'failed', message: error.message, values: record.values })
+      } else if (error.code === 'P2002') {
+        const saved = await prisma.stockMovement.findUnique({ where: { importKey }, select: { itemId: true, kind: true, locationId: true, quantity: true } })
+        const sameReceipt = saved?.itemId === item.id && saved.kind === 'RECEIPT' && saved.locationId === location.id && saved.quantity.equals(quantity)
+        results.push({ row: record.line, status: sameReceipt ? 'skipped' : 'failed', message: sameReceipt ? 'This receipt was already recorded by an earlier attempt.' : 'This upload key was already used for a different receipt.', values: record.values })
+      } else {
+        console.error('CSV receipt import row failed:', error.name, error.code ?? 'NO_CODE')
+        results.push({ row: record.line, status: 'failed', message: 'The server could not confirm this row. Retry the exact same file with the same upload key.', values: record.values })
+      }
+    }
+  }
+
+  return response.json({ batchId: batchHeader, headers: parsed.header, summary: summarizeImport(results), results })
+}
+
+export async function exportStockCsv(_request, response) {
+  const rows = await prisma.$queryRaw`
+    WITH movement_entries AS (
+      SELECT "itemId", "locationId",
+        CASE
+          WHEN "kind" = 'RECEIPT'::"MovementKind" THEN "quantity"
+          WHEN "kind" = 'ISSUE'::"MovementKind" THEN -"quantity"
+          WHEN "kind" = 'ADJUSTMENT'::"MovementKind" AND "adjustmentDirection" = 'INCREASE'::"AdjustmentDirection" THEN "quantity"
+          WHEN "kind" = 'ADJUSTMENT'::"MovementKind" AND "adjustmentDirection" = 'DECREASE'::"AdjustmentDirection" THEN -"quantity"
+          ELSE 0
+        END AS "delta"
+      FROM "StockMovement" WHERE "kind" <> 'TRANSFER'::"MovementKind"
+      UNION ALL
+      SELECT "itemId", "sourceLocationId" AS "locationId", -"quantity" AS "delta"
+      FROM "StockMovement" WHERE "kind" = 'TRANSFER'::"MovementKind"
+      UNION ALL
+      SELECT "itemId", "destinationLocationId" AS "locationId", "quantity" AS "delta"
+      FROM "StockMovement" WHERE "kind" = 'TRANSFER'::"MovementKind"
+    )
+    SELECT item."sku", item."name" AS "itemName", category."name" AS "category",
+      item."unitOfMeasure", location."name" AS "location",
+      COALESCE(SUM(movement_entries."delta"), 0)::text AS "onHand",
+      (item."archivedAt" IS NOT NULL) AS "archived"
+    FROM "Item" AS item
+    JOIN "Category" AS category ON category."id" = item."categoryId"
+    CROSS JOIN "Location" AS location
+    LEFT JOIN movement_entries ON movement_entries."itemId" = item."id" AND movement_entries."locationId" = location."id"
+    GROUP BY item."id", item."sku", item."name", item."unitOfMeasure", item."archivedAt",
+      category."id", category."name", location."id", location."name"
+    ORDER BY item."sku", location."name"
+  `
+  const csvRows = [
+    ['SKU', 'Item name', 'Category', 'Unit of measure', 'Location', 'On hand', 'Archived'],
+    ...rows.map((row) => [row.sku, row.itemName, row.category, row.unitOfMeasure, row.location, row.onHand, row.archived ? 'Yes' : 'No']),
+  ]
+  const date = new Date().toISOString().slice(0, 10)
+  response.setHeader('Content-Type', 'text/csv; charset=utf-8')
+  response.setHeader('Content-Disposition', `attachment; filename="stock-position-${date}.csv"`)
+  return response.send(`\uFEFF${toCsv(csvRows)}`)
 }
 
 export async function getItemMovements(request, response) {
