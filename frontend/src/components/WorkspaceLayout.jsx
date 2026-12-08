@@ -6,8 +6,45 @@ import Icon from './Icon'
 import { ThemeToggle } from './ThemeContext'
 import AlertSoundToggle, { isAlertSoundEnabled, playAlertSound } from './AlertSound'
 
+const MIN_WORKSPACE_LOADER_MS = 750
+
 function LoadingWorkspace() {
-  return <main className="workspace-loading"><span className="loading-orb" /><p>Opening your stockroom…</p></main>
+  return (
+    <main className="workspace-loading stockroom-loading-screen" aria-busy="true" aria-live="polite">
+      <div className="stockroom-loader-mark"><Icon name="package" size={20} /></div>
+      <svg className="stockroom-loader-scene" viewBox="0 0 280 190" role="img" aria-label="A stock box opening and filling on a trolley">
+        <path className="loader-ground" d="M35 158h216" />
+        <g className="loader-trolley-motion">
+          <path className="loader-trolley-handle" d="m205 134 38-69h13" />
+          <path className="loader-trolley-base" d="M63 137h144l-7 13H75z" />
+          <circle className="loader-wheel" cx="91" cy="157" r="8" />
+          <circle className="loader-wheel-inner" cx="91" cy="157" r="2.5" />
+          <circle className="loader-wheel" cx="187" cy="157" r="8" />
+          <circle className="loader-wheel-inner" cx="187" cy="157" r="2.5" />
+          <g className="loader-open-box">
+            <path className="loader-box-back" d="m79 87 48-24 48 24-48 24z" />
+            <g className="loader-box-items">
+              <rect x="105" y="66" width="15" height="25" rx="2" />
+              <rect x="124" y="56" width="17" height="35" rx="2" />
+              <rect x="145" y="69" width="14" height="22" rx="2" />
+            </g>
+            <path className="loader-box-left" d="M79 87v43l48 25v-44z" />
+            <path className="loader-box-right" d="M175 87v43l-48 25v-44z" />
+            <path className="loader-box-flap loader-box-flap-left" d="m79 87 8-31 40 20v35z" />
+            <path className="loader-box-flap loader-box-flap-right" d="m175 87-8-31-40 20v35z" />
+          </g>
+          <g className="loader-small-box">
+            <path d="m166 105 21-11 22 11-22 11z" />
+            <path d="M166 105v25l21 11v-25z" />
+            <path d="M209 105v25l-22 11v-25z" />
+          </g>
+        </g>
+        <path className="loader-sparkle" d="m65 75 3 7 7 3-7 3-3 7-3-7-7-3 7-3z" />
+        <path className="loader-sparkle loader-sparkle-two" d="m215 45 2 5 5 2-5 2-2 5-2-5-5-2 5-2z" />
+      </svg>
+      <div className="stockroom-loader-copy"><strong>Opening your stockroom…</strong><span>Getting your shelves ready</span></div>
+    </main>
+  )
 }
 
 export function WorkspaceLayout() {
@@ -23,6 +60,7 @@ export function WorkspaceLayout() {
 
   const loadUser = useCallback(async () => {
     if (!token) return
+    const startedAt = Date.now()
     setLoading(true)
     setLoadError('')
     try {
@@ -36,6 +74,10 @@ export function WorkspaceLayout() {
         setLoadError(error.message || 'We could not reach your account right now.')
       }
     } finally {
+      const remainingLoaderTime = MIN_WORKSPACE_LOADER_MS - (Date.now() - startedAt)
+      if (remainingLoaderTime > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, remainingLoaderTime))
+      }
       setLoading(false)
     }
   }, [location.pathname, navigate, token])
@@ -119,7 +161,6 @@ export function WorkspaceLayout() {
   const managerLinks = [
     { to: '/dashboard', label: 'Overview', icon: 'home', end: true },
     { to: '/dashboard/items', label: 'Items', icon: 'items' },
-    { to: '/dashboard/alerts', label: 'Alerts', icon: 'bell', count: alertCount },
     { to: '/dashboard/locations', label: 'Locations & team', icon: 'team' },
   ]
   const staffLinks = [
@@ -172,6 +213,9 @@ export function WorkspaceLayout() {
         <header className="workspace-topbar">
           <div className="topbar-context"><span className="topbar-overline">STOCKROOM</span><span className="topbar-divider">/</span><span>{title}</span></div>
           <div className="topbar-actions">
+            {user.role === 'MANAGER' && <NavLink className={({ isActive }) => `topbar-alert-link${isActive ? ' active' : ''}`} to="/dashboard/alerts" aria-label={`Low-stock alerts${alertCount ? `, ${alertCount} active` : ''}`} title={`Low-stock alerts${alertCount ? ` (${alertCount})` : ''}`}>
+              <Icon name="bell" size={18} />{alertCount > 0 && <span className="topbar-alert-badge" aria-hidden="true">{alertCount > 99 ? '99+' : alertCount}</span>}
+            </NavLink>}
             {user.role === 'MANAGER' && <AlertSoundToggle userId={user.id} />}
             <ThemeToggle />
             <span className={`role-pill ${user.role === 'MANAGER' ? 'role-manager' : 'role-staff'}`}>

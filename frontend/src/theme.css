@@ -20,6 +20,18 @@
 :root[data-theme='dark'] .workspace-loading { background: #111a17; color: #e8eee9; }
 :root[data-theme='dark'] .workspace-topbar { color: #dce6df; background: #17211d; border-color: #2e3a34; }
 :root[data-theme='dark'] .workspace-main { background: #111a17; }
+:root[data-theme='dark'] .stockroom-loader-mark { color: #d3e6ca; background: #304238; }
+:root[data-theme='dark'] .stockroom-loader-copy strong { color: #e0eae2; }
+:root[data-theme='dark'] .stockroom-loader-copy span { color: #a0afa5; }
+:root[data-theme='dark'] .loader-ground { stroke: #35483c; }
+:root[data-theme='dark'] .loader-trolley-handle { stroke: #8ca794; }
+:root[data-theme='dark'] .loader-trolley-base { fill: #2c4034; stroke: #8ca794; }
+:root[data-theme='dark'] .loader-wheel { fill: #9dbb91; stroke: #111a17; }
+:root[data-theme='dark'] .loader-wheel-inner { fill: #283c30; }
+:root[data-theme='dark'] .topbar-alert-link { color: #b5c5b8; }
+:root[data-theme='dark'] .topbar-alert-link:hover,
+:root[data-theme='dark'] .topbar-alert-link.active { color: #d8ead7; background: #293a30; border-color: #43594a; }
+:root[data-theme='dark'] .topbar-alert-badge { color: #fff; background: #bd5148; border-color: #17211d; }
 :root[data-theme='dark'] .workspace-footer,
 :root[data-theme='dark'] .topbar-name,
 :root[data-theme='dark'] .topbar-overline,
@@ -121,10 +133,15 @@
   .topbar-actions { gap: 6px; }
   .topbar-actions .theme-toggle span,.topbar-actions .sound-toggle span { display: none; }
   .topbar-actions .theme-toggle,.topbar-actions .sound-toggle { width: 30px; min-height: 30px; padding: 0; }
+  .topbar-alert-link { width: 30px; height: 30px; }
   .auth-header-actions { gap: 10px; }
 }
 
 :root[data-theme='dark'] .sidebar-alert-count { color: #fff; background: #bd5148; }
+@media (prefers-reduced-motion: reduce) {
+  .loader-trolley-motion,.loader-wheel,.loader-box-flap-left,.loader-box-flap-right,.loader-box-items rect,.loader-sparkle { animation: none; }
+  .loader-box-items rect { opacity: 1; transform: none; }
+}
 :root[data-theme='dark'] .alerts-page > .page-heading-row h1 { color: #e6eee8; }
 :root[data-theme='dark'] .alert-count-icon,
 :root[data-theme='dark'] .low-stock-alert-icon,
