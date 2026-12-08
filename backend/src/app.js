@@ -9,6 +9,8 @@ const app = express()
 const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173'
 
 app.disable('x-powered-by')
+// Render sits behind a trusted proxy; use its forwarded client IP for rate limits.
+app.set('trust proxy', 1)
 app.use(helmet())
 app.use(cors({ origin: frontendUrl }))
 app.use(express.json({ limit: '10kb' }))
@@ -33,7 +35,7 @@ app.use((error, _request, response, _next) => {
     return response.status(413).json({ error: 'Request body is too large.' })
   }
 
-  console.error('Request failed:', error.name, error.code ?? 'NO_CODE')
+  console.error('Request failed:', error.name, error.errorCode ?? error.code ?? 'NO_CODE', error.message)
   return response.status(500).json({ error: 'An unexpected server error occurred.' })
 })
 
