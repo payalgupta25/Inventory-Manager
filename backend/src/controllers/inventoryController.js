@@ -97,11 +97,18 @@ export async function createLocation(request, response) {
 }
 
 export async function listStaff(_request, response) {
-  const staff = await prisma.user.findMany({
+  const users = await prisma.user.findMany({
     where: { role: 'STAFF' },
     orderBy: { name: 'asc' },
-    select: { id: true, name: true, email: true, createdAt: true },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      createdAt: true,
+      locationAssignments: { select: { location: { select: { id: true, name: true } } } },
+    },
   })
+  const staff = users.map(({ locationAssignments, ...user }) => ({ ...user, assignments: locationAssignments }))
   return response.json({ staff })
 }
 
@@ -183,7 +190,36 @@ export async function listItems(request, response) {
       include: { category: { select: { id: true, name: true } } },
     }),
   ])
-  return response.json({ items, page: options.page, pageSize: options.pageSize, total })
+  const movementTotals = items.length
+    ? await prisma.$queryRaw`
+      SELECT "itemId", COALESCE(SUM(
+        CASE
+          WHEN "kind" = 'RECEIPT'::"MovementKind" THEN "quantity"
+          WHEN "kind" = 'ISSUE'::"MovementKind" THEN -"quantity"
+          WHEN "kind" = 'ADJUSTMENT'::"MovementKind"
+            AND "adjustmentDirection" = 'INCREASE'::"AdjustmentDirection" THEN "quantity"
+          WHEN "kind" = 'ADJUSTMENT'::"MovementKind"
+            AND "adjustmentDirection" = 'DECREASE'::"AdjustmentDirection" THEN -"quantity"
+          ELSE 0
+        END
+      ), 0)::text AS "onHand"
+      FROM "StockMovement"
+      WHERE "itemId" IN (${Prisma.join(items.map((item) => item.id))})
+      GROUP BY "itemId"
+    `
+    : []
+  const totalsByItemId = new Map(movementTotals.map((row) => [row.itemId, row.onHand]))
+  const itemsWithStock = items.map((item) => ({ ...item, onHand: totalsByItemId.get(item.id) ?? '0' }))
+  return response.json({ items: itemsWithStock, page: options.page, pageSize: options.pageSize, total })
+}
+
+export async function getItemDetails(request, response) {
+  const item = await prisma.item.findUnique({
+    where: { id: request.params.itemId },
+    include: { category: { select: { id: true, name: true } } },
+  })
+  if (!item) return response.status(404).json({ error: 'Item not found.' })
+  return response.json({ item })
 }
 
 function validateItemInput(body, { partial = false } = {}) {

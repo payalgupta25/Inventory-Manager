@@ -8,6 +8,7 @@ import {
   createMovement,
   addItemNote,
   getItemHistory,
+  getItemDetails,
   getItemMovements,
   getItemStock,
   listCategories,
@@ -32,6 +33,7 @@ router.get('/staff', authorizeRole('MANAGER'), listStaff)
 router.put('/staff/:userId/locations', authorizeRole('MANAGER'), replaceStaffLocations)
 
 router.get('/items', listItems)
+router.get('/items/:itemId', getItemDetails)
 router.post('/items', authorizeRole('MANAGER'), createItem)
 router.patch('/items/:itemId', authorizeRole('MANAGER'), updateItem)
 router.post('/items/:itemId/archive', authorizeRole('MANAGER'), (request, _response, next) => {
