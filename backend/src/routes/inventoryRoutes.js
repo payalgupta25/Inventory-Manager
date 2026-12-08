@@ -12,6 +12,7 @@ import {
   getItemDetails,
   getItemMovements,
   getItemStock,
+  getDashboardAnalytics,
   getLowStockAlerts,
   listCategories,
   listItems,
@@ -34,6 +35,7 @@ router.get('/locations', listLocations)
 router.post('/locations', authorizeRole('MANAGER'), createLocation)
 router.get('/staff', authorizeRole('MANAGER'), listStaff)
 router.put('/staff/:userId/locations', authorizeRole('MANAGER'), replaceStaffLocations)
+router.get('/dashboard/analytics', authorizeRole('MANAGER'), getDashboardAnalytics)
 router.get('/alerts/low-stock', authorizeRole('MANAGER'), getLowStockAlerts)
 router.post('/alerts/low-stock/:itemId/:locationId/dismiss', authorizeRole('MANAGER'), dismissLowStockAlert)
 
