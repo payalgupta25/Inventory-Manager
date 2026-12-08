@@ -69,6 +69,10 @@ export function getLowStockAlerts() {
   return inventoryRequest('/alerts/low-stock')
 }
 
+export function getDashboardAnalytics() {
+  return inventoryRequest('/dashboard/analytics')
+}
+
 export function dismissLowStockAlert(itemId, locationId) {
   return inventoryRequest(`/alerts/low-stock/${encodeURIComponent(itemId)}/${encodeURIComponent(locationId)}/dismiss`, 'POST', {})
 }

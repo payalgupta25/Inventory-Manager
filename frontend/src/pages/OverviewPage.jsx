@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react'
 import { Link, useOutletContext } from 'react-router'
-import { getCategories, getItems, getLocations, getStaff } from '../api'
+import { getCategories, getDashboardAnalytics, getItems, getLocations, getStaff } from '../api'
 import Icon from '../components/Icon'
+import DashboardAnalytics from '../components/DashboardAnalytics'
 
-function MetricCard({ label, value, note, icon, tone = '' }) {
-  return (
-    <article className="metric-card">
+function MetricCard({ label, value, note, icon, tone = '', to }) {
+  const content = <>
       <span className={`metric-icon ${tone}`}><Icon name={icon} size={18} /></span>
       <div><span className="metric-label">{label}</span><strong className="metric-value">{value}</strong><span className="metric-note">{note}</span></div>
-    </article>
-  )
+  </>
+  return to ? <Link className="metric-card metric-card-link" to={to}>{content}</Link> : <article className="metric-card">{content}</article>
 }
 
 function SetupStep({ number, title, description, done, to, action }) {
@@ -25,16 +25,22 @@ function SetupStep({ number, title, description, done, to, action }) {
 export default function OverviewPage() {
   const { user } = useOutletContext()
   const manager = user.role === 'MANAGER'
-  const [data, setData] = useState({ items: 0, locations: [], categories: [], staff: [] })
+  const [data, setData] = useState({ items: 0, locations: [], categories: [], staff: [], analytics: null })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   useEffect(() => {
     let live = true
-    Promise.all([getItems({ page: 1, pageSize: 1 }), getLocations(), getCategories(), manager ? getStaff() : Promise.resolve({ staff: [] })])
-      .then(([itemResult, locationResult, categoryResult, staffResult]) => {
+    Promise.all([
+      getItems({ page: 1, pageSize: 1 }),
+      getLocations(),
+      getCategories(),
+      manager ? getStaff() : Promise.resolve({ staff: [] }),
+      manager ? getDashboardAnalytics() : Promise.resolve(null),
+    ])
+      .then(([itemResult, locationResult, categoryResult, staffResult, analytics]) => {
         if (!live) return
-        setData({ items: itemResult.total, locations: locationResult.locations, categories: categoryResult.categories, staff: staffResult.staff })
+        setData({ items: itemResult.total, locations: locationResult.locations, categories: categoryResult.categories, staff: staffResult.staff, analytics })
       })
       .catch((requestError) => live && setError(requestError.message))
       .finally(() => live && setLoading(false))
@@ -65,13 +71,18 @@ export default function OverviewPage() {
 
       {error && <div className="inline-alert error-message" role="alert">{error}</div>}
 
-      <section className="metric-grid" aria-label="Stockroom summary">
+      {manager ? <section className="metric-grid manager-metric-grid" aria-label="Required inventory metrics">
+        <MetricCard label="Active items" value={loading ? '—' : data.analytics?.metrics.activeItems ?? data.items} note="Available in the catalog" icon="items" />
+        <MetricCard label="At or below reorder" value={loading ? '—' : data.analytics?.metrics.lowStockItems ?? '—'} note="Across all locations" icon="alert" tone="metric-alert" to="/dashboard/alerts" />
+        <MetricCard label="Movements today" value={loading ? '—' : data.analytics?.metrics.movementsToday ?? '—'} note="Ledger entries recorded today" icon="movement" tone="metric-sage" />
+        <MetricCard label="Items moved this week" value={loading ? '—' : data.analytics?.metrics.distinctItemsMovedThisWeek ?? '—'} note="Distinct items with activity" icon="package" tone="metric-lime" />
+      </section> : <section className="metric-grid" aria-label="Stockroom summary">
         <MetricCard label="Active items" value={loading ? '—' : data.items} note="In your item list" icon="items" />
-        <MetricCard label={manager ? 'Locations' : 'Your locations'} value={loading ? '—' : data.locations.length} note={manager ? 'Places stock is held' : 'Places you’re assigned to'} icon="pin" tone="metric-lime" />
-        {manager
-          ? <MetricCard label="Staff members" value={loading ? '—' : data.staff.length} note="People assigned to locations" icon="team" tone="metric-sage" />
-          : <MetricCard label="Categories" value={loading ? '—' : data.categories.length} note="A quick way to find items" icon="package" tone="metric-sage" />}
-      </section>
+        <MetricCard label="Your locations" value={loading ? '—' : data.locations.length} note="Places you’re assigned to" icon="pin" tone="metric-lime" />
+        <MetricCard label="Categories" value={loading ? '—' : data.categories.length} note="A quick way to find items" icon="package" tone="metric-sage" />
+      </section>}
+
+      {manager && data.analytics && <DashboardAnalytics analytics={data.analytics} />}
 
       <div className="overview-grid">
         <section className="surface-card setup-card">
