@@ -5,6 +5,7 @@ import Brand from './Brand'
 import Icon from './Icon'
 import { ThemeToggle } from './ThemeContext'
 import AlertSoundToggle, { isAlertSoundEnabled, playAlertSound } from './AlertSound'
+import AskStockroom from './AskStockroom'
 
 const MIN_WORKSPACE_LOADER_MS = 750
 
@@ -229,6 +230,7 @@ export function WorkspaceLayout() {
         </main>
         <footer className="workspace-footer"><span>Stockroom</span><span>Changes are recorded as they happen.</span></footer>
       </div>
+      <AskStockroom user={user} />
     </div>
   )
 }

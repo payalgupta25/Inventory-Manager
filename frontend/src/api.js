@@ -198,6 +198,22 @@ export function recordMovement(movement) {
   return inventoryRequest('/movements', 'POST', movement)
 }
 
+export function getAssistantConversations() {
+  return apiRequest('/assistant/conversations', 'GET', null, getToken())
+}
+
+export function createAssistantConversation() {
+  return apiRequest('/assistant/conversations', 'POST', {}, getToken())
+}
+
+export function getAssistantConversation(conversationId) {
+  return apiRequest(`/assistant/conversations/${encodeURIComponent(conversationId)}`, 'GET', null, getToken())
+}
+
+export function sendAssistantMessage(conversationId, content) {
+  return apiRequest(`/assistant/conversations/${encodeURIComponent(conversationId)}/messages`, 'POST', { content }, getToken())
+}
+
 export function saveToken(token) {
   sessionStorage.setItem(TOKEN_KEY, token)
 }

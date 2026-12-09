@@ -380,3 +380,30 @@
   .low-stock-alert-quantity strong { font-size: 18px; }
   .alerts-card { padding: 15px; }
 }
+
+/* Role-aware Ask Stockroom chat */
+.ask-stockroom-widget { position:fixed; z-index:50; right:22px; bottom:20px; display:flex; flex-direction:column; align-items:flex-end; gap:10px; font-family:Inter,system-ui,sans-serif; }
+.ask-stockroom-launcher { min-height:48px; padding:0 16px; display:flex; align-items:center; gap:9px; color:#f6f7ef; background:#285d49; border:1px solid #214f3e; border-radius:999px; box-shadow:0 8px 24px rgba(17,47,34,.24); font-size:11px; font-weight:750; cursor:pointer; transition:transform .15s,background .15s; }
+.ask-stockroom-launcher:hover { background:#1e4a39; transform:translateY(-2px); }.ask-stockroom-launcher.open { color:#d8e6dc; background:#234c3b; }
+.ask-stockroom-panel { width:min(390px,calc(100vw - 32px)); height:min(570px,calc(100dvh - 104px)); min-height:min(360px,calc(100dvh - 104px)); display:flex; flex-direction:column; overflow:hidden; color:#254334; background:#fffefa; border:1px solid #dce3d8; border-radius:15px; box-shadow:0 20px 60px rgba(19,43,30,.24); }
+.ask-stockroom-header { min-height:62px; padding:10px 12px; display:flex; align-items:center; gap:9px; background:#f5f7f0; border-bottom:1px solid #e7ebe2; }
+.ask-stockroom-mark { width:34px; height:34px; display:grid; place-items:center; flex:0 0 auto; color:#47714e; background:#e5eddb; border-radius:10px; }
+.ask-stockroom-heading { min-width:0; flex:1; display:grid; gap:3px; }.ask-stockroom-heading strong { color:#345441; font-size:11px; }.ask-stockroom-heading small { color:#89968d; font-size:8px; }
+.ask-stockroom-controls { display:flex; align-items:center; gap:4px; }.ask-stockroom-controls select { max-width:105px; min-width:0; height:29px; padding:0 20px 0 7px; color:#526b58; background:#fffefa; border:1px solid #e1e6dd; border-radius:6px; font-size:8px; }
+.ask-stockroom-icon-button { width:29px; height:29px; display:grid; place-items:center; color:#75867a; background:transparent; border:0; border-radius:6px; cursor:pointer; }.ask-stockroom-icon-button:hover { color:#345e47; background:#e9eee5; }
+.ask-stockroom-thread-title { padding:7px 13px; overflow:hidden; color:#839086; background:#fffefa; border-bottom:1px solid #edf0e9; font-size:8px; text-overflow:ellipsis; white-space:nowrap; }
+.ask-stockroom-messages { min-height:0; padding:12px; display:flex; flex:1; flex-direction:column; gap:10px; overflow-y:auto; background:#fbfcf8; scroll-behavior:smooth; }
+.ask-stockroom-status { margin:auto; color:#89968d; font-size:10px; }.ask-stockroom-welcome { margin:auto 0; padding:12px 3px; display:grid; justify-items:center; gap:7px; text-align:center; }
+.ask-stockroom-welcome-icon { width:40px; height:40px; display:grid; place-items:center; color:#5f855e; background:#edf3e7; border-radius:13px; }
+.ask-stockroom-welcome > strong { color:#345441; font:500 19px Georgia,'Times New Roman',serif; }.ask-stockroom-welcome > p { max-width:250px; margin:0; color:#8b978e; font-size:9px; line-height:1.5; }
+.ask-stockroom-suggestions { width:100%; margin-top:5px; display:grid; gap:6px; }.ask-stockroom-suggestions button { min-height:35px; padding:7px 9px; display:flex; align-items:center; justify-content:space-between; gap:8px; color:#526e56; background:#fff; border:1px solid #e1e8dc; border-radius:7px; text-align:left; font-size:9px; cursor:pointer; }.ask-stockroom-suggestions button:hover { background:#f1f6eb; border-color:#b8cbae; }
+.ask-stockroom-message { max-width:88%; padding:8px 10px; border-radius:10px; }.ask-stockroom-message > span { display:block; margin-bottom:4px; color:#849188; font-size:7px; font-weight:750; }.ask-stockroom-message p { margin:0; color:#3d5444; font-size:10px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
+.ask-stockroom-message.from-user { align-self:flex-end; background:#e7f0e2; border-bottom-right-radius:3px; }.ask-stockroom-message.from-assistant { align-self:flex-start; background:#fff; border:1px solid #e8ece4; border-bottom-left-radius:3px; }
+.ask-stockroom-thinking { align-self:flex-start; display:flex; align-items:center; gap:4px; color:#849188; font-size:8px; }.ask-stockroom-thinking > span { width:5px; height:5px; background:#88a47f; border-radius:50%; animation:ask-stockroom-pulse .8s ease-in-out infinite alternate; }.ask-stockroom-thinking > span:nth-child(2) { animation-delay:.15s; }.ask-stockroom-thinking > span:nth-child(3) { margin-right:3px; animation-delay:.3s; }
+@keyframes ask-stockroom-pulse { to { opacity:.3; transform:translateY(-3px); } }
+.ask-stockroom-error { margin:7px 10px 0; padding:7px 9px; color:#9e493e; background:#fbefec; border-radius:6px; font-size:8px; line-height:1.45; }
+.ask-stockroom-compose { margin:9px 10px 0; padding:5px; display:flex; align-items:flex-end; gap:5px; background:#fff; border:1px solid #dce4da; border-radius:9px; }.ask-stockroom-compose:focus-within { border-color:#84a17c; box-shadow:0 0 0 3px rgba(102,139,93,.1); }
+.ask-stockroom-compose textarea { width:100%; min-height:40px; max-height:105px; padding:6px 7px; resize:vertical; color:#345141; background:transparent; border:0; outline:0; font-size:10px; line-height:1.45; }.ask-stockroom-compose textarea::placeholder { color:#9aa49c; }
+.ask-stockroom-send { width:31px; height:31px; display:grid; place-items:center; flex:0 0 auto; color:#fff; background:#356a50; border:0; border-radius:7px; cursor:pointer; }.ask-stockroom-send:disabled { opacity:.45; cursor:not-allowed; }
+.ask-stockroom-privacy { margin:6px 12px 9px; color:#98a198; font-size:7px; line-height:1.4; }.ask-stockroom-privacy a { color:#527653; font-weight:700; text-decoration:underline; }
+@media (max-width:600px) { .ask-stockroom-widget { right:12px; bottom:12px; }.ask-stockroom-panel { width:min(390px,calc(100vw - 24px)); height:min(570px,calc(100dvh - 88px)); min-height:min(320px,calc(100dvh - 88px)); }.ask-stockroom-launcher { min-height:44px; } }
