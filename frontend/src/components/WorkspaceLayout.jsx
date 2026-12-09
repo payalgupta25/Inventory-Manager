@@ -112,11 +112,14 @@ export function WorkspaceLayout() {
       if (Array.isArray(event.detail?.alerts)) applySnapshot(event.detail)
       else setAlertCount(Number(event.detail) || 0)
     }
-    refresh()
+    // Let the first screen's main request get a turn on the small database
+    // pool before starting the manager-only alert scan.
+    const initialRefresh = window.setTimeout(refresh, 1500)
     const timer = window.setInterval(refresh, 60_000)
     window.addEventListener('stockroom-alert-count', updateFromPage)
     return () => {
       live = false
+      window.clearTimeout(initialRefresh)
       window.clearInterval(timer)
       window.removeEventListener('stockroom-alert-count', updateFromPage)
     }

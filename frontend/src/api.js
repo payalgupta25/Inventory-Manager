@@ -73,6 +73,10 @@ export function getDashboardAnalytics() {
   return inventoryRequest('/dashboard/analytics')
 }
 
+export function getDashboardSummary() {
+  return inventoryRequest('/dashboard/summary')
+}
+
 async function sendCsvImport(path, csv, batchId = null) {
   const headers = { 'Content-Type': 'text/csv; charset=utf-8' }
   const token = getToken()

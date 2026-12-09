@@ -1008,9 +1008,55 @@ function dateKey(date) {
   return date.toISOString().slice(0, 10)
 }
 
-export async function getDashboardAnalytics(_request, response) {
+export async function getDashboardSummary(_request, response) {
   const now = new Date()
   const todayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
+  const currentWeekStart = utcWeekStart(now)
+  const nextWeekStart = new Date(currentWeekStart)
+  nextWeekStart.setUTCDate(nextWeekStart.getUTCDate() + 7)
+  const [summary] = await prisma.$queryRaw`
+      SELECT
+        (SELECT COUNT(*)::int FROM "Item" WHERE "archivedAt" IS NULL) AS "activeItems",
+        (SELECT COUNT(*)::int FROM "Location") AS "locations",
+        (SELECT COUNT(*)::int FROM "Category") AS "categories",
+        (SELECT COUNT(*)::int FROM "User" WHERE "role" = 'STAFF'::"UserRole") AS "staff",
+        (SELECT COUNT(*)::int FROM "StockMovement" WHERE "createdAt" >= ${todayStart}) AS "movementsToday",
+        (SELECT COUNT(DISTINCT "itemId")::int FROM "StockMovement"
+          WHERE "createdAt" >= ${currentWeekStart} AND "createdAt" < ${nextWeekStart}) AS "distinctItemsMovedThisWeek",
+        (
+          SELECT COUNT(*)::int
+          FROM "Item" AS item
+          LEFT JOIN (
+            SELECT "itemId", SUM(CASE
+              WHEN "kind" = 'RECEIPT'::"MovementKind" THEN "quantity"
+              WHEN "kind" = 'ISSUE'::"MovementKind" THEN -"quantity"
+              WHEN "kind" = 'ADJUSTMENT'::"MovementKind" AND "adjustmentDirection" = 'INCREASE'::"AdjustmentDirection" THEN "quantity"
+              WHEN "kind" = 'ADJUSTMENT'::"MovementKind" AND "adjustmentDirection" = 'DECREASE'::"AdjustmentDirection" THEN -"quantity"
+              ELSE 0
+            END) AS "onHand"
+            FROM "StockMovement"
+            GROUP BY "itemId"
+          ) AS item_totals ON item_totals."itemId" = item."id"
+          WHERE item."archivedAt" IS NULL
+            AND COALESCE(item_totals."onHand", 0) <= item."reorderLevel"
+        ) AS "lowStockItems"
+  `
+
+  return response.json({
+    metrics: {
+      activeItems: Number(summary.activeItems),
+      lowStockItems: Number(summary.lowStockItems),
+      movementsToday: Number(summary.movementsToday),
+      distinctItemsMovedThisWeek: Number(summary.distinctItemsMovedThisWeek),
+      locations: Number(summary.locations),
+      categories: Number(summary.categories),
+      staff: Number(summary.staff),
+    },
+  })
+}
+
+export async function getDashboardAnalytics(_request, response) {
+  const now = new Date()
   const currentWeekStart = utcWeekStart(now)
   const chartStart = new Date(currentWeekStart)
   chartStart.setUTCDate(chartStart.getUTCDate() - (7 * 7))
@@ -1022,49 +1068,28 @@ export async function getDashboardAnalytics(_request, response) {
     return dateKey(week)
   })
 
-  const [activeItems, locations, categories, staff, movementsToday, lowStockRows, itemsMovedThisWeek, weeklyActivity, unitRows, breakdownRows, recentMovements] = await Promise.all([
-    prisma.item.count({ where: { archivedAt: null } }),
-    prisma.location.count(),
-    prisma.category.count(),
-    prisma.user.count({ where: { role: 'STAFF' } }),
-    prisma.stockMovement.count({ where: { createdAt: { gte: todayStart } } }),
+  const [weeklyRows, breakdownRows, recentMovements] = await Promise.all([
     prisma.$queryRaw`
-      WITH item_totals AS (
-        SELECT "itemId", SUM(CASE
-          WHEN "kind" = 'RECEIPT'::"MovementKind" THEN "quantity"
-          WHEN "kind" = 'ISSUE'::"MovementKind" THEN -"quantity"
-          WHEN "kind" = 'ADJUSTMENT'::"MovementKind" AND "adjustmentDirection" = 'INCREASE'::"AdjustmentDirection" THEN "quantity"
-          WHEN "kind" = 'ADJUSTMENT'::"MovementKind" AND "adjustmentDirection" = 'DECREASE'::"AdjustmentDirection" THEN -"quantity"
-          ELSE 0
-        END) AS "onHand"
-        FROM "StockMovement"
-        GROUP BY "itemId"
+      WITH units AS (
+        SELECT DISTINCT "unitOfMeasure"
+        FROM "Item"
+        WHERE "archivedAt" IS NULL
+      ), activity AS (
+        SELECT to_char(date_trunc('week', movement."createdAt"), 'YYYY-MM-DD') AS "weekStart",
+          item."unitOfMeasure" AS "unitOfMeasure",
+          SUM(CASE WHEN movement."kind" = 'RECEIPT'::"MovementKind" THEN movement."quantity" ELSE 0 END)::text AS "receipts",
+          SUM(CASE WHEN movement."kind" = 'ISSUE'::"MovementKind" THEN movement."quantity" ELSE 0 END)::text AS "issues"
+        FROM "StockMovement" AS movement
+        JOIN "Item" AS item ON item."id" = movement."itemId"
+        WHERE item."archivedAt" IS NULL
+          AND movement."kind" IN ('RECEIPT'::"MovementKind", 'ISSUE'::"MovementKind")
+          AND movement."createdAt" >= ${chartStart} AND movement."createdAt" < ${nextWeekStart}
+        GROUP BY date_trunc('week', movement."createdAt"), item."unitOfMeasure"
       )
-      SELECT COUNT(*)::int AS "count"
-      FROM "Item" AS item
-      LEFT JOIN item_totals ON item_totals."itemId" = item."id"
-      WHERE item."archivedAt" IS NULL
-        AND COALESCE(item_totals."onHand", 0) <= item."reorderLevel"
+      SELECT units."unitOfMeasure", activity."weekStart", activity."receipts", activity."issues"
+      FROM units LEFT JOIN activity ON activity."unitOfMeasure" = units."unitOfMeasure"
+      ORDER BY units."unitOfMeasure", activity."weekStart"
     `,
-    prisma.$queryRaw`
-      SELECT COUNT(DISTINCT "itemId")::int AS "count"
-      FROM "StockMovement"
-      WHERE "createdAt" >= ${currentWeekStart} AND "createdAt" < ${nextWeekStart}
-    `,
-    prisma.$queryRaw`
-      SELECT to_char(date_trunc('week', movement."createdAt"), 'YYYY-MM-DD') AS "weekStart",
-        item."unitOfMeasure" AS "unitOfMeasure",
-        SUM(CASE WHEN movement."kind" = 'RECEIPT'::"MovementKind" THEN movement."quantity" ELSE 0 END)::text AS "receipts",
-        SUM(CASE WHEN movement."kind" = 'ISSUE'::"MovementKind" THEN movement."quantity" ELSE 0 END)::text AS "issues"
-      FROM "StockMovement" AS movement
-      JOIN "Item" AS item ON item."id" = movement."itemId"
-      WHERE item."archivedAt" IS NULL
-        AND movement."kind" IN ('RECEIPT'::"MovementKind", 'ISSUE'::"MovementKind")
-        AND movement."createdAt" >= ${chartStart} AND movement."createdAt" < ${nextWeekStart}
-      GROUP BY date_trunc('week', movement."createdAt"), item."unitOfMeasure"
-      ORDER BY item."unitOfMeasure", date_trunc('week', movement."createdAt")
-    `,
-    prisma.item.findMany({ where: { archivedAt: null }, distinct: ['unitOfMeasure'], orderBy: { unitOfMeasure: 'asc' }, select: { unitOfMeasure: true } }),
     prisma.$queryRaw`
       WITH movement_entries AS (
         SELECT "itemId", "locationId",
@@ -1119,6 +1144,9 @@ export async function getDashboardAnalytics(_request, response) {
     }),
   ])
 
+  const weeklyActivity = weeklyRows.filter(({ weekStart }) => weekStart !== null)
+  const unitRows = [...new Set(weeklyRows.map(({ unitOfMeasure }) => unitOfMeasure))]
+    .map((unitOfMeasure) => ({ unitOfMeasure }))
   const weeklyByUnit = unitRows.map(({ unitOfMeasure }) => {
     const byWeek = new Map(weeklyActivity.filter((row) => row.unitOfMeasure === unitOfMeasure).map((row) => [row.weekStart, row]))
     return {
@@ -1138,15 +1166,6 @@ export async function getDashboardAnalytics(_request, response) {
   }))
 
   return response.json({
-    metrics: {
-      activeItems,
-      lowStockItems: Number(lowStockRows[0]?.count ?? 0),
-      movementsToday,
-      distinctItemsMovedThisWeek: Number(itemsMovedThisWeek[0]?.count ?? 0),
-      locations,
-      categories,
-      staff,
-    },
     weeks: weekKeys,
     units: unitRows.map(({ unitOfMeasure }) => unitOfMeasure),
     weeklyByUnit,
