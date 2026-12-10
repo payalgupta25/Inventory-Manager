@@ -15,6 +15,7 @@ import { ThemeProvider } from './components/ThemeContext'
 import { ToastProvider } from './components/ToastContext'
 import './theme.css'
 import './experience.css'
+import './responsive.css'
 
 function App() {
   return (
