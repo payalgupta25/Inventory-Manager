@@ -14,10 +14,10 @@ function formatDate(value) {
 }
 
 function movementLabel(movement) {
-  if (movement.kind === 'RECEIPT') return `Received at ${movement.location.name}`
-  if (movement.kind === 'ISSUE') return `Used at ${movement.location.name}`
-  if (movement.kind === 'TRANSFER') return `Moved from ${movement.sourceLocation.name} to ${movement.destinationLocation.name}`
-  return `${movement.adjustmentDirection === 'INCREASE' ? 'Added' : 'Reduced'} at ${movement.location.name}`
+  if (movement.kind === 'RECEIPT') return `Received at ${movement.location?.name ?? 'a location'}`
+  if (movement.kind === 'ISSUE') return `Used at ${movement.location?.name ?? 'a location'}`
+  if (movement.kind === 'TRANSFER') return `Moved from ${movement.sourceLocation?.name ?? 'a location'} to ${movement.destinationLocation?.name ?? 'a location'}`
+  return `${movement.adjustmentDirection === 'INCREASE' ? 'Added' : 'Reduced'} at ${movement.location?.name ?? 'a location'}`
 }
 
 export default function ItemDetailPage() {
@@ -54,21 +54,25 @@ export default function ItemDetailPage() {
     }
   }
 
-  async function loadEvents() {
-    if (!item) return
-    try {
-      const result = tab === 'movements'
-        ? await getItemMovements(itemId, { page: eventPage, pageSize })
-        : await getItemHistory(itemId, { page: eventPage, pageSize })
-      setEvents(tab === 'movements' ? result.movements : result.events)
-      setEventTotal(result.total)
-    } catch (requestError) {
-      setError(requestError.message)
-    }
-  }
-
   useEffect(() => { loadItem() }, [itemId])
-  useEffect(() => { loadEvents() }, [itemId, tab, eventPage, item?.id])
+  useEffect(() => {
+    if (!item) return undefined
+    let live = true
+    const load = async () => {
+      try {
+        const result = tab === 'movements'
+          ? await getItemMovements(itemId, { page: eventPage, pageSize })
+          : await getItemHistory(itemId, { page: eventPage, pageSize })
+        if (!live) return
+        setEvents(tab === 'movements' ? result.movements : result.events)
+        setEventTotal(result.total)
+      } catch (requestError) {
+        if (live) setError(requestError.message)
+      }
+    }
+    load()
+    return () => { live = false }
+  }, [itemId, tab, eventPage, item?.id])
   useEffect(() => { setEventPage(1) }, [tab])
 
   const totalOnHand = useMemo(() => {
@@ -81,12 +85,18 @@ export default function ItemDetailPage() {
     setSavingNote(true)
     setError('')
     try {
-      await addItemNote(itemId, note)
+      const result = await addItemNote(itemId, note)
       setNote('')
       toast('Note added to the item timeline.')
+      if (tab === 'history' && eventPage === 1 && result.event) {
+        setEvents((current) => [result.event, ...current.filter((event) => event.id !== result.event.id)].slice(0, pageSize))
+        setEventTotal((current) => current + 1)
+      } else if (result.event) {
+        setEvents([result.event])
+        setEventTotal(1)
+      }
       setTab('history')
       setEventPage(1)
-      await loadEvents()
     } catch (requestError) {
       setError(requestError.message)
     } finally {
@@ -113,6 +123,14 @@ export default function ItemDetailPage() {
     } finally {
       setSavingThreshold('')
     }
+  }
+
+  function changeHistoryTab(nextTab) {
+    if (nextTab === tab) return
+    setEvents([])
+    setEventTotal(0)
+    setEventPage(1)
+    setTab(nextTab)
   }
 
   if (loading) return <div className="table-loading"><span className="loading-orb" /><span>Opening item history…</span></div>
@@ -148,12 +166,12 @@ export default function ItemDetailPage() {
       </section>
 
       <section className="surface-card history-card">
-        <div className="history-header"><div><span className="eyebrow">A RECORD YOU CAN TRUST</span><h2>Item history</h2><p>Movements and notes stay in the record for everyone who needs them.</p></div><div className="history-tabs" role="tablist" aria-label="Item history"><button type="button" role="tab" aria-selected={tab === 'movements'} className={tab === 'movements' ? 'selected' : ''} onClick={() => setTab('movements')}>Stock movements</button><button type="button" role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'selected' : ''} onClick={() => setTab('history')}>Changes & notes</button></div></div>
+        <div className="history-header"><div><span className="eyebrow">A RECORD YOU CAN TRUST</span><h2>Item history</h2><p>Movements and notes stay in the record for everyone who needs them.</p></div><div className="history-tabs" role="tablist" aria-label="Item history"><button type="button" role="tab" aria-selected={tab === 'movements'} className={tab === 'movements' ? 'selected' : ''} onClick={() => changeHistoryTab('movements')}>Stock movements</button><button type="button" role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'selected' : ''} onClick={() => changeHistoryTab('history')}>Changes & notes</button></div></div>
         {tab === 'movements' ? (
-          events.length ? <div className="timeline">{events.map((movement) => <article className="timeline-entry" key={movement.id}><span className={`timeline-dot movement-${movement.kind.toLowerCase()}`}><Icon name={movement.kind === 'RECEIPT' ? 'plus' : movement.kind === 'TRANSFER' ? 'movement' : 'items'} size={15} /></span><div className="timeline-entry-main"><div className="timeline-entry-title"><strong>{movementLabel(movement)}</strong><span className={`movement-tag movement-tag-${movement.kind.toLowerCase()}`}>{movement.kind.toLowerCase()}</span></div><p>{movement.recordedBy.name} recorded {formatQuantity(movement.quantity)} {item.unitOfMeasure}{movement.reason ? ` · ${movement.reason}` : ''}</p><time>{formatDate(movement.createdAt)}</time></div></article>)}</div>
+          events.length ? <div className="timeline">{events.map((movement) => <article className="timeline-entry" key={movement.id}><span className={`timeline-dot movement-${movement.kind.toLowerCase()}`}><Icon name={movement.kind === 'RECEIPT' ? 'plus' : movement.kind === 'TRANSFER' ? 'movement' : 'items'} size={15} /></span><div className="timeline-entry-main"><div className="timeline-entry-title"><strong>{movementLabel(movement)}</strong><span className={`movement-tag movement-tag-${movement.kind.toLowerCase()}`}>{movement.kind.toLowerCase()}</span></div><p>{movement.recordedBy?.name ?? 'A team member'} recorded {formatQuantity(movement.quantity)} {item.unitOfMeasure}{movement.reason ? ` · ${movement.reason}` : ''}</p><time>{formatDate(movement.createdAt)}</time></div></article>)}</div>
             : <div className="quiet-empty">No stock movements yet. When someone records one, it will appear here.</div>
         ) : (
-          events.length ? <div className="timeline">{events.map((event) => <article className="timeline-entry" key={event.id}><span className={`timeline-dot ${event.kind === 'NOTE' ? 'timeline-note' : 'timeline-change'}`}><Icon name={event.kind === 'NOTE' ? 'items' : 'check'} size={15} /></span><div className="timeline-entry-main"><div className="timeline-entry-title"><strong>{event.kind === 'CREATED' ? 'Item added to the catalog' : event.kind === 'NOTE' ? 'A note was added' : `${event.fieldName} updated`}</strong></div>{event.kind === 'NOTE' ? <p className="timeline-note-copy">{event.note}</p> : event.kind === 'FIELD_CHANGE' ? <p>{event.oldValue ?? '—'} <span className="change-arrow">→</span> {event.newValue ?? '—'}</p> : null}<p className="timeline-byline">{event.actor.name} · {formatDate(event.createdAt)}</p></div></article>)}</div>
+          events.length ? <div className="timeline">{events.map((event) => <article className="timeline-entry" key={event.id}><span className={`timeline-dot ${event.kind === 'NOTE' ? 'timeline-note' : 'timeline-change'}`}><Icon name={event.kind === 'NOTE' ? 'items' : 'check'} size={15} /></span><div className="timeline-entry-main"><div className="timeline-entry-title"><strong>{event.kind === 'CREATED' ? 'Item added to the catalog' : event.kind === 'NOTE' ? 'A note was added' : `${event.fieldName || 'Item details'} updated`}</strong></div>{event.kind === 'NOTE' ? <p className="timeline-note-copy">{event.note}</p> : event.kind === 'FIELD_CHANGE' ? <p>{event.oldValue ?? '—'} <span className="change-arrow">→</span> {event.newValue ?? '—'}</p> : null}<p className="timeline-byline">{event.actor?.name ?? 'A team member'} · {formatDate(event.createdAt)}</p></div></article>)}</div>
             : <div className="quiet-empty">The item timeline is empty.</div>
         )}
         {eventTotal > pageSize && <div className="pagination"><span>{eventTotal} recorded {tab === 'movements' ? 'movements' : 'events'}</span><div><button type="button" className="button button-outline button-small" disabled={eventPage <= 1} onClick={() => setEventPage((page) => page - 1)}>Newer</button><span className="page-indicator">{eventPage} / {Math.ceil(eventTotal / pageSize)}</span><button type="button" className="button button-outline button-small" disabled={eventPage >= Math.ceil(eventTotal / pageSize)} onClick={() => setEventPage((page) => page + 1)}>Older</button></div></div>}
