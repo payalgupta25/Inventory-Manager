@@ -61,8 +61,12 @@ export function createCategory(name) {
   return inventoryRequest('/categories', 'POST', { name })
 }
 
-export function getLocations() {
-  return inventoryRequest('/locations')
+export function getLocations(filters = {}) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== '' && value !== null && value !== undefined) query.set(key, String(value))
+  }
+  return inventoryRequest(`/locations${query.size ? `?${query}` : ''}`)
 }
 
 export function getLowStockAlerts() {
@@ -170,8 +174,10 @@ export function restoreItem(itemId) {
   return inventoryRequest(`/items/${encodeURIComponent(itemId)}/restore`, 'POST', {})
 }
 
-export function getItemStock(itemId) {
-  return inventoryRequest(`/items/${encodeURIComponent(itemId)}/stock`)
+export function getItemStock(itemId, locationIds = []) {
+  const query = new URLSearchParams()
+  for (const locationId of locationIds) query.append('locationId', locationId)
+  return inventoryRequest(`/items/${encodeURIComponent(itemId)}/stock${query.size ? `?${query}` : ''}`)
 }
 
 export function setItemLocationReorderLevel(itemId, locationId, options) {

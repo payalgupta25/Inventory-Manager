@@ -139,15 +139,32 @@ export async function createCategory(request, response) {
 }
 
 export async function listLocations(request, response) {
-  const where = request.user.role === 'MANAGER'
-    ? {}
-    : { assignments: { some: { userId: request.user.id } } }
-  const locations = await prisma.location.findMany({
-    where,
-    orderBy: { name: 'asc' },
-    select: { id: true, name: true },
-  })
-  return response.json({ locations })
+  const where = {
+    ...(request.user.role === 'MANAGER' ? {} : { assignments: { some: { userId: request.user.id } } }),
+  }
+  const search = typeof request.query.search === 'string' ? request.query.search.trim().slice(0, 100) : ''
+  if (search) where.name = { contains: search, mode: 'insensitive' }
+  const paginated = request.query.page !== undefined || request.query.pageSize !== undefined || search.length > 0
+  if (!paginated) {
+    const locations = await prisma.location.findMany({ where, orderBy: { name: 'asc' }, select: { id: true, name: true } })
+    return response.json({ locations })
+  }
+  const page = Number(request.query.page ?? 1)
+  const pageSize = Number(request.query.pageSize ?? 20)
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
+    return sendValidationError(response, 'Use a positive page and a pageSize between 1 and 100.')
+  }
+  const [total, locations] = await prisma.$transaction([
+    prisma.location.count({ where }),
+    prisma.location.findMany({
+      where,
+      orderBy: { name: 'asc' },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      select: { id: true, name: true },
+    }),
+  ])
+  return response.json({ locations, page, pageSize, total })
 }
 
 export async function createLocation(request, response) {
@@ -930,9 +947,12 @@ export async function getItemStock(request, response) {
   })
   if (!item) return response.status(404).json({ error: 'Item not found.' })
 
-  const where = request.user.role === 'MANAGER'
-    ? {}
-    : { assignments: { some: { userId: request.user.id } } }
+  const requestedLocationIds = [...new Set((Array.isArray(request.query.locationId) ? request.query.locationId : request.query.locationId ? [request.query.locationId] : [])
+    .filter((id) => typeof id === 'string' && id.length <= 100))]
+  const where = {
+    ...(request.user.role === 'MANAGER' ? {} : { assignments: { some: { userId: request.user.id } } }),
+    ...(requestedLocationIds.length ? { id: { in: requestedLocationIds } } : {}),
+  }
   const locations = await prisma.location.findMany({ where, orderBy: { name: 'asc' }, select: { id: true, name: true } })
   const thresholds = await prisma.itemLocationThreshold.findMany({
     where: { itemId: item.id, locationId: { in: locations.map(({ id }) => id) } },
