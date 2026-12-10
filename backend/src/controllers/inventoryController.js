@@ -98,7 +98,18 @@ function handlePrismaError(error, response) {
   if (error.code === 'P2003') {
     return response.status(400).json({ error: 'One of the referenced records does not exist.' })
   }
-  console.error('Inventory request failed:', error.name, error.code ?? 'NO_CODE')
+  const diagnostic = String(error.message ?? 'No diagnostic message provided.')
+    .replace(/(?:postgres(?:ql)?|prisma):\/\/[^\s"'`]+/gi, '[database URL redacted]')
+    .slice(0, 800)
+  console.error('Inventory request failed:', error.name, error.code ?? 'NO_CODE', diagnostic)
+
+  if (
+    error.code === 'P2024'
+    || /timed out fetching a new connection|max clients reached|too many connections|connection pool.*timeout/i.test(diagnostic)
+  ) {
+    return response.status(503).json({ error: 'The stockroom database is busy right now. Wait a few seconds, then try again.' })
+  }
+
   return response.status(500).json({ error: 'The inventory request could not be completed.' })
 }
 
