@@ -164,7 +164,7 @@ export default function OverviewPage() {
 
       {manager ? <section className="metric-grid manager-metric-grid" aria-label="Required inventory metrics">
         <MetricCard label="Active items" value={data.summary?.metrics.activeItems ?? (loading ? null : 'Unavailable')} note="Available in the catalog" icon="items" />
-        <MetricCard label="At or below reorder" value={data.summary?.metrics.lowStockItems ?? (loading ? null : 'Unavailable')} note="Across all locations" icon="alert" tone="metric-alert" to="/dashboard/alerts" />
+        <MetricCard label="Open stock alerts" value={data.summary?.metrics.lowStockItems ?? (loading ? null : 'Unavailable')} note="Item and location pairs needing attention" icon="alert" tone="metric-alert" to="/dashboard/alerts" />
         <MetricCard label="Movements today" value={data.summary?.metrics.movementsToday ?? (loading ? null : 'Unavailable')} note="Ledger entries recorded today" icon="movement" tone="metric-sage" />
         <MetricCard label="Items moved this week" value={data.summary?.metrics.distinctItemsMovedThisWeek ?? (loading ? null : 'Unavailable')} note="Distinct items with activity" icon="package" tone="metric-lime" />
       </section> : <section className="metric-grid" aria-label="Stockroom summary">
@@ -175,7 +175,7 @@ export default function OverviewPage() {
 
       {manager && <div ref={analyticsRef}>
         {data.analytics
-          ? <DashboardAnalytics analytics={data.analytics} />
+          ? <DashboardAnalytics analytics={data.analytics} summary={data.summary} />
           : analyticsVisible && analyticsLoading
             ? <section className="surface-card quiet-empty" aria-live="polite">Loading inventory analytics…</section>
             : null}

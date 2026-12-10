@@ -1086,21 +1086,34 @@ export async function getDashboardSummary(_request, response) {
         (SELECT COUNT(DISTINCT "itemId")::int FROM "StockMovement"
           WHERE "createdAt" >= ${currentWeekStart} AND "createdAt" < ${nextWeekStart}) AS "distinctItemsMovedThisWeek",
         (
-          SELECT COUNT(*)::int
-          FROM "Item" AS item
-          LEFT JOIN (
-            SELECT "itemId", SUM(CASE
-              WHEN "kind" = 'RECEIPT'::"MovementKind" THEN "quantity"
-              WHEN "kind" = 'ISSUE'::"MovementKind" THEN -"quantity"
-              WHEN "kind" = 'ADJUSTMENT'::"MovementKind" AND "adjustmentDirection" = 'INCREASE'::"AdjustmentDirection" THEN "quantity"
-              WHEN "kind" = 'ADJUSTMENT'::"MovementKind" AND "adjustmentDirection" = 'DECREASE'::"AdjustmentDirection" THEN -"quantity"
-              ELSE 0
-            END) AS "onHand"
-            FROM "StockMovement"
-            GROUP BY "itemId"
-          ) AS item_totals ON item_totals."itemId" = item."id"
-          WHERE item."archivedAt" IS NULL
-            AND COALESCE(item_totals."onHand", 0) <= item."reorderLevel"
+          SELECT COUNT(*)::int FROM (
+            SELECT
+              COALESCE(SUM(CASE
+                WHEN movement."kind" = 'RECEIPT'::"MovementKind" AND movement."locationId" = location."id" THEN movement."quantity"
+                WHEN movement."kind" = 'ISSUE'::"MovementKind" AND movement."locationId" = location."id" THEN -movement."quantity"
+                WHEN movement."kind" = 'ADJUSTMENT'::"MovementKind" AND movement."locationId" = location."id" AND movement."adjustmentDirection" = 'INCREASE'::"AdjustmentDirection" THEN movement."quantity"
+                WHEN movement."kind" = 'ADJUSTMENT'::"MovementKind" AND movement."locationId" = location."id" AND movement."adjustmentDirection" = 'DECREASE'::"AdjustmentDirection" THEN -movement."quantity"
+                WHEN movement."kind" = 'TRANSFER'::"MovementKind" AND movement."destinationLocationId" = location."id" THEN movement."quantity"
+                WHEN movement."kind" = 'TRANSFER'::"MovementKind" AND movement."sourceLocationId" = location."id" THEN -movement."quantity"
+                ELSE 0
+              END), 0) AS "quantity",
+              COALESCE(threshold."reorderLevel", item."reorderLevel") AS "reorderLevel",
+              state."dismissedAt"
+            FROM "Item" AS item
+            CROSS JOIN "Location" AS location
+            LEFT JOIN "ItemLocationThreshold" AS threshold
+              ON threshold."itemId" = item."id" AND threshold."locationId" = location."id"
+            LEFT JOIN "StockMovement" AS movement
+              ON movement."itemId" = item."id"
+              AND (movement."locationId" = location."id" OR movement."sourceLocationId" = location."id" OR movement."destinationLocationId" = location."id")
+            LEFT JOIN "LowStockAlertState" AS state
+              ON state."itemId" = item."id" AND state."locationId" = location."id"
+            WHERE item."archivedAt" IS NULL
+            GROUP BY item."id", location."id", threshold."reorderLevel", item."reorderLevel", state."dismissedAt"
+          ) AS location_stock
+          WHERE location_stock."reorderLevel" > 0
+            AND location_stock."quantity" < location_stock."reorderLevel"
+            AND location_stock."dismissedAt" IS NULL
         ) AS "lowStockItems"
   `
 
@@ -1119,6 +1132,7 @@ export async function getDashboardSummary(_request, response) {
 
 export async function getDashboardAnalytics(_request, response) {
   const now = new Date()
+  const usageStart = new Date(now.getTime() - (30 * 24 * 60 * 60 * 1000))
   const currentWeekStart = utcWeekStart(now)
   const chartStart = new Date(currentWeekStart)
   chartStart.setUTCDate(chartStart.getUTCDate() - (7 * 7))
@@ -1130,7 +1144,7 @@ export async function getDashboardAnalytics(_request, response) {
     return dateKey(week)
   })
 
-  const [weeklyRows, breakdownRows, recentMovements] = await Promise.all([
+  const [weeklyRows, breakdownRows, recentMovements, usageRows] = await Promise.all([
     prisma.$queryRaw`
       WITH units AS (
         SELECT DISTINCT "unitOfMeasure"
@@ -1204,6 +1218,26 @@ export async function getDashboardAnalytics(_request, response) {
         destinationLocation: { select: { id: true, name: true } },
       },
     }),
+    prisma.$queryRaw`
+      WITH item_usage AS (
+        SELECT location."id" AS "locationId", location."name" AS "locationName",
+          item."id" AS "itemId", item."name" AS "itemName", item."sku" AS "sku",
+          item."unitOfMeasure" AS "unitOfMeasure",
+          SUM(movement."quantity")::text AS "quantity", COUNT(*)::int AS "entries"
+        FROM "StockMovement" AS movement
+        JOIN "Item" AS item ON item."id" = movement."itemId" AND item."archivedAt" IS NULL
+        JOIN "Location" AS location ON location."id" = movement."locationId"
+        WHERE movement."kind" = 'ISSUE'::"MovementKind" AND movement."createdAt" >= ${usageStart}
+        GROUP BY location."id", item."id"
+      ), ranked_usage AS (
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY "locationId" ORDER BY "quantity"::numeric DESC, "entries" DESC, "itemName") AS "rank"
+        FROM item_usage
+      )
+      SELECT "locationId", "locationName", "itemId", "itemName", "sku", "unitOfMeasure", "quantity", "entries", "rank"
+      FROM ranked_usage
+      WHERE "rank" <= 5
+      ORDER BY "locationName", "rank"
+    `,
   ])
 
   const weeklyActivity = weeklyRows.filter(({ weekStart }) => weekStart !== null)
@@ -1226,6 +1260,15 @@ export async function getDashboardAnalytics(_request, response) {
   const locationBreakdown = breakdownRows.filter((row) => row.groupType === 'location').map(({ groupId, groupName, unitOfMeasure, onHand, itemsWithStock }) => ({
     id: groupId, name: groupName, unitOfMeasure, onHand: String(onHand), itemsWithStock,
   }))
+  const usageByLocation = []
+  for (const row of usageRows) {
+    let location = usageByLocation.find((entry) => entry.id === row.locationId)
+    if (!location) {
+      location = { id: row.locationId, name: row.locationName, items: [] }
+      usageByLocation.push(location)
+    }
+    location.items.push({ id: row.itemId, name: row.itemName, sku: row.sku, unitOfMeasure: row.unitOfMeasure, quantity: String(row.quantity), entries: row.entries })
+  }
 
   return response.json({
     weeks: weekKeys,
@@ -1233,6 +1276,7 @@ export async function getDashboardAnalytics(_request, response) {
     weeklyByUnit,
     categoryBreakdown,
     locationBreakdown,
+    usageByLocation,
     recentMovements,
   })
 }
