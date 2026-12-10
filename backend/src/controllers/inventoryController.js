@@ -103,6 +103,10 @@ function handlePrismaError(error, response) {
     .slice(0, 800)
   console.error('Inventory request failed:', error.name, error.code ?? 'NO_CODE', diagnostic)
 
+  if (error.code === 'P2028') {
+    return response.status(503).json({ error: 'The stock transaction expired before it finished. Check the item history, then try again.' })
+  }
+
   if (
     error.code === 'P2024'
     || /timed out fetching a new connection|max clients reached|too many connections|connection pool.*timeout/i.test(diagnostic)
@@ -546,13 +550,31 @@ async function getLocationBalance(tx, itemId, locationId) {
   return new Prisma.Decimal(row.balance)
 }
 
-async function assertLocationAccess(tx, user, locationId) {
-  if (user.role === 'MANAGER') return
-  const assignment = await tx.staffLocation.findUnique({
-    where: { userId_locationId: { userId: user.id, locationId } },
-    select: { userId: true },
-  })
-  if (!assignment) throw new InventoryRuleError(403, 'You can only record stock at locations assigned to you.')
+async function getLocationBalances(tx, itemId, locationIds) {
+  const affectedLocations = Prisma.join(locationIds.map((locationId) => Prisma.sql`(${locationId})`))
+  const rows = await tx.$queryRaw`
+    WITH affected("locationId") AS (VALUES ${affectedLocations})
+    SELECT affected."locationId",
+      COALESCE(SUM(CASE
+        WHEN movement."kind" = 'RECEIPT'::"MovementKind" AND movement."locationId" = affected."locationId" THEN movement."quantity"
+        WHEN movement."kind" = 'ISSUE'::"MovementKind" AND movement."locationId" = affected."locationId" THEN -movement."quantity"
+        WHEN movement."kind" = 'ADJUSTMENT'::"MovementKind" AND movement."locationId" = affected."locationId"
+          AND movement."adjustmentDirection" = 'INCREASE'::"AdjustmentDirection" THEN movement."quantity"
+        WHEN movement."kind" = 'ADJUSTMENT'::"MovementKind" AND movement."locationId" = affected."locationId"
+          AND movement."adjustmentDirection" = 'DECREASE'::"AdjustmentDirection" THEN -movement."quantity"
+        WHEN movement."kind" = 'TRANSFER'::"MovementKind" AND movement."destinationLocationId" = affected."locationId" THEN movement."quantity"
+        WHEN movement."kind" = 'TRANSFER'::"MovementKind" AND movement."sourceLocationId" = affected."locationId" THEN -movement."quantity"
+        ELSE 0
+      END), 0)::text AS "balance"
+    FROM affected
+    LEFT JOIN "StockMovement" AS movement
+      ON movement."itemId" = ${itemId}
+      AND (movement."locationId" = affected."locationId"
+        OR movement."sourceLocationId" = affected."locationId"
+        OR movement."destinationLocationId" = affected."locationId")
+    GROUP BY affected."locationId"
+  `
+  return new Map(rows.map((row) => [row.locationId, new Prisma.Decimal(row.balance)]))
 }
 
 function parseMovement(body, role) {
@@ -611,10 +633,16 @@ async function writeMovement(user, movement, importKey = null, expectedUnitOfMea
         const locations = movement.kind === 'TRANSFER'
           ? [movement.sourceLocationId, movement.destinationLocationId]
           : [movement.locationId]
-        for (const locationId of locations) {
-          const exists = await tx.location.findUnique({ where: { id: locationId }, select: { id: true } })
-          if (!exists) throw new InventoryRuleError(404, 'Location not found.')
-          await assertLocationAccess(tx, user, locationId)
+        const locationRecords = await tx.location.findMany({ where: { id: { in: locations } }, select: { id: true } })
+        if (locationRecords.length !== locations.length) throw new InventoryRuleError(404, 'Location not found.')
+        if (user.role === 'STAFF') {
+          const assignments = await tx.staffLocation.findMany({
+            where: { userId: user.id, locationId: { in: locations } },
+            select: { locationId: true },
+          })
+          if (assignments.length !== locations.length) {
+            throw new InventoryRuleError(403, 'You can only record stock at locations assigned to you.')
+          }
         }
 
         const sourceLocationId = movement.kind === 'TRANSFER'
@@ -624,12 +652,32 @@ async function writeMovement(user, movement, importKey = null, expectedUnitOfMea
           || movement.kind === 'TRANSFER'
           || (movement.kind === 'ADJUSTMENT' && movement.adjustmentDirection === 'DECREASE')
 
+        const balancesBefore = await getLocationBalances(tx, item.id, locations)
         if (decreasesStock) {
-          const available = await getLocationBalance(tx, item.id, sourceLocationId)
+          const available = balancesBefore.get(sourceLocationId) ?? new Prisma.Decimal(0)
           if (available.lt(movement.quantity)) {
             throw new InventoryRuleError(409, `Not enough stock at the source location. Available: ${available.toString()}.`)
           }
         }
+
+        const deltas = new Map(locations.map((locationId) => [locationId, new Prisma.Decimal(0)]))
+        if (movement.kind === 'RECEIPT') deltas.set(movement.locationId, movement.quantity)
+        else if (movement.kind === 'ISSUE') deltas.set(movement.locationId, movement.quantity.negated())
+        else if (movement.kind === 'TRANSFER') {
+          deltas.set(movement.sourceLocationId, movement.quantity.negated())
+          deltas.set(movement.destinationLocationId, movement.quantity)
+        } else {
+          deltas.set(movement.locationId, movement.adjustmentDirection === 'INCREASE' ? movement.quantity : movement.quantity.negated())
+        }
+
+        const increasedLocationIds = locations.filter((locationId) => deltas.get(locationId).gt(0))
+        const thresholds = increasedLocationIds.length
+          ? await tx.itemLocationThreshold.findMany({
+              where: { itemId: item.id, locationId: { in: increasedLocationIds } },
+              select: { locationId: true, reorderLevel: true },
+            })
+          : []
+        const thresholdByLocation = new Map(thresholds.map(({ locationId, reorderLevel }) => [locationId, reorderLevel]))
 
         const created = await tx.stockMovement.create({
           data: { ...movement, ...(importKey ? { importKey } : {}), recordedById: user.id },
@@ -642,22 +690,25 @@ async function writeMovement(user, movement, importKey = null, expectedUnitOfMea
         })
 
         const balances = {}
+        const recoveredLocationIds = []
         for (const locationId of locations) {
-          const balance = await getLocationBalance(tx, item.id, locationId)
+          const balance = (balancesBefore.get(locationId) ?? new Prisma.Decimal(0)).plus(deltas.get(locationId))
           balances[locationId] = balance.toString()
-          const threshold = await tx.itemLocationThreshold.findUnique({
-            where: { itemId_locationId: { itemId: item.id, locationId } },
-            select: { reorderLevel: true },
+          const threshold = thresholdByLocation.get(locationId) ?? item.reorderLevel
+          if (deltas.get(locationId).gt(0) && balance.gte(threshold)) recoveredLocationIds.push(locationId)
+        }
+        if (recoveredLocationIds.length) {
+          await tx.lowStockAlertState.updateMany({
+            where: { itemId: item.id, locationId: { in: recoveredLocationIds }, dismissedAt: { not: null } },
+            data: { dismissedAt: null, dismissedById: null },
           })
-          if (balance.gte(threshold?.reorderLevel ?? item.reorderLevel)) {
-            await tx.lowStockAlertState.updateMany({
-              where: { itemId: item.id, locationId, dismissedAt: { not: null } },
-              data: { dismissedAt: null, dismissedById: null },
-            })
-          }
         }
         return { movement: created, balances }
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+      }, {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        maxWait: 10_000,
+        timeout: 15_000,
+      })
     } catch (error) {
       if (error instanceof InventoryRuleError) throw error
       if (error.code === 'P2034' && attempt < 3) continue
