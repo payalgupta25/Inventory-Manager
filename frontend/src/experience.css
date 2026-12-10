@@ -134,6 +134,9 @@ button, input, select, textarea { font-family: inherit; }
 .workspace-footer { color: var(--muted); border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
 .workspace-loading { color: var(--muted); background: var(--paper); }
 .stockroom-loader-mark { color: var(--green-dark); background: var(--lime); border-radius: 12px 12px 4px 12px; }
+.stockroom-loader-copy strong { color: var(--ink); }
+.stockroom-loader-copy span { color: var(--muted); }
+:root[data-theme='dark'] .stockroom-loading-screen { --loader-ground: #34463e; --loader-rack: #668a76; --loader-rack-foot: #8fae8d; --loader-scan: #9ed68a; --loader-halo: rgba(139,210,174,.06); }
 
 /* Type, actions, and interactive controls */
 .eyebrow { color: var(--green); font-size: 9px; letter-spacing: .18em; }

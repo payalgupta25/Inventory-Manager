@@ -13,38 +13,30 @@ const MIN_WORKSPACE_LOADER_MS = 750
 function LoadingWorkspace() {
   return (
     <main className="workspace-loading stockroom-loading-screen" aria-busy="true" aria-live="polite">
-      <div className="stockroom-loader-mark"><Icon name="package" size={20} /></div>
-      <svg className="stockroom-loader-scene" viewBox="0 0 280 190" role="img" aria-label="A stock box opening and filling on a trolley">
-        <path className="loader-ground" d="M35 158h216" />
-        <g className="loader-trolley-motion">
-          <path className="loader-trolley-handle" d="m205 134 38-69h13" />
-          <path className="loader-trolley-base" d="M63 137h144l-7 13H75z" />
-          <circle className="loader-wheel" cx="91" cy="157" r="8" />
-          <circle className="loader-wheel-inner" cx="91" cy="157" r="2.5" />
-          <circle className="loader-wheel" cx="187" cy="157" r="8" />
-          <circle className="loader-wheel-inner" cx="187" cy="157" r="2.5" />
-          <g className="loader-open-box">
-            <path className="loader-box-back" d="m79 87 48-24 48 24-48 24z" />
-            <g className="loader-box-items">
-              <rect x="105" y="66" width="15" height="25" rx="2" />
-              <rect x="124" y="56" width="17" height="35" rx="2" />
-              <rect x="145" y="69" width="14" height="22" rx="2" />
-            </g>
-            <path className="loader-box-left" d="M79 87v43l48 25v-44z" />
-            <path className="loader-box-right" d="M175 87v43l-48 25v-44z" />
-            <path className="loader-box-flap loader-box-flap-left" d="m79 87 8-31 40 20v35z" />
-            <path className="loader-box-flap loader-box-flap-right" d="m175 87-8-31-40 20v35z" />
-          </g>
-          <g className="loader-small-box">
-            <path d="m166 105 21-11 22 11-22 11z" />
-            <path d="M166 105v25l21 11v-25z" />
-            <path d="M209 105v25l-22 11v-25z" />
-          </g>
+      <div className="stockroom-loader-mark"><Icon name="search" size={20} /></div>
+      <svg className="stockroom-loader-scene" viewBox="0 0 280 190" role="img" aria-label="A scanner checking stock across warehouse shelves">
+        <circle className="loader-halo" cx="140" cy="93" r="76" />
+        <path className="loader-rack-frame" d="M76 37v111m128-111v111M65 84h150M65 128h150" />
+        <path className="loader-rack-foot" d="M68 149h18m108 0h18" />
+        <g className="loader-shelf-stock">
+          <rect className="loader-stock-tote loader-tote-one" x="88" y="55" width="34" height="27" rx="4" />
+          <rect className="loader-stock-tote loader-tote-two" x="128" y="47" width="43" height="35" rx="4" />
+          <rect className="loader-stock-tote loader-tote-three" x="177" y="61" width="24" height="21" rx="3" />
+          <rect className="loader-stock-tote loader-tote-four" x="96" y="98" width="48" height="29" rx="4" />
+          <rect className="loader-stock-tote loader-tote-five" x="151" y="105" width="42" height="22" rx="4" />
+          <path className="loader-tote-label" d="M98 67h10m-10 4h15m-5 39h15m-15 4h20m22-7h12m-12 4h17" />
         </g>
-        <path className="loader-sparkle" d="m65 75 3 7 7 3-7 3-3 7-3-7-7-3 7-3z" />
-        <path className="loader-sparkle loader-sparkle-two" d="m215 45 2 5 5 2-5 2-2 5-2-5-5-2 5-2z" />
+        <g className="loader-scan-motion">
+          <path className="loader-scan-glow" d="M62 45h156" />
+          <path className="loader-scan-line" d="M62 45h156" />
+          <path className="loader-scan-corner" d="M62 50v7m156-7v7" />
+        </g>
+        <circle className="loader-status-dot loader-status-one" cx="111" cy="58" r="3" />
+        <circle className="loader-status-dot loader-status-two" cx="187" cy="64" r="3" />
+        <circle className="loader-status-dot loader-status-three" cx="133" cy="103" r="3" />
+        <path className="loader-ground" d="M48 157h184" />
       </svg>
-      <div className="stockroom-loader-copy"><strong>Opening your stockroom…</strong><span>Getting your shelves ready</span></div>
+      <div className="stockroom-loader-copy"><strong>Checking your stockroom…</strong><span>Getting your workspace ready</span></div>
     </main>
   )
 }
