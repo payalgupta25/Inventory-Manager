@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react'
 import { Link, useOutletContext } from 'react-router'
 import { createLocation, getLocations, getStaff, setStaffLocations } from '../api'
 import Icon from '../components/Icon'
+import { useToast } from '../components/ToastContext'
 
 export default function LocationsTeamPage() {
+  const toast = useToast()
   const { user } = useOutletContext()
   const [locations, setLocations] = useState([])
   const [staff, setStaff] = useState([])
@@ -15,7 +17,6 @@ export default function LocationsTeamPage() {
   const [savingLocation, setSavingLocation] = useState(false)
   const [savingStaff, setSavingStaff] = useState('')
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
 
   async function loadData() {
     setLoading(true)
@@ -45,11 +46,10 @@ export default function LocationsTeamPage() {
     event.preventDefault()
     setSavingLocation(true)
     setError('')
-    setNotice('')
     try {
       await createLocation(name)
       setName('')
-      setNotice('Location added. You can now assign staff to it.')
+      toast('Location added. You can now assign staff to it.')
       await loadData()
     } catch (requestError) {
       setError(requestError.message)
@@ -70,10 +70,9 @@ export default function LocationsTeamPage() {
   async function saveAssignment(person) {
     setSavingStaff(person.id)
     setError('')
-    setNotice('')
     try {
       await setStaffLocations(person.id, draftAssignments[person.id] || [])
-      setNotice(`${person.name}’s locations are up to date.`)
+      toast(`${person.name}’s locations are up to date.`)
       setEditingId(null)
       await loadData()
     } catch (requestError) {
@@ -89,7 +88,6 @@ export default function LocationsTeamPage() {
   return (
     <div className="page-stack">
       <div className="page-heading-row"><div><span className="eyebrow">THE PEOPLE AND PLACES</span><h1>Locations &amp; team</h1><p>Make sure every staff member is connected to the places they look after.</p></div></div>
-      {notice && <div className="inline-alert success-message" role="status"><Icon name="check" size={17} />{notice}<button className="alert-close" type="button" aria-label="Dismiss message" onClick={() => setNotice('')}><Icon name="close" size={15} /></button></div>}
       {error && <div className="inline-alert error-message" role="alert">{error}</div>}
       {!loading && !assignmentDataAvailable && <div className="inline-alert error-message" role="alert">The backend response does not include staff location assignments yet. Deploy the latest backend version, then refresh this page.</div>}
 

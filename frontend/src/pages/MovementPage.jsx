@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useOutletContext } from 'react-router'
 import { getItemStock, getItems, getLocations, getLowStockAlerts, recordMovement } from '../api'
 import Icon from '../components/Icon'
+import { useToast } from '../components/ToastContext'
 
 const movementChoices = [
   { kind: 'RECEIPT', label: 'Stock arrived', short: 'Receive', detail: 'A delivery came in', icon: 'plus' },
@@ -10,6 +11,7 @@ const movementChoices = [
 ]
 
 export default function MovementPage() {
+  const toast = useToast()
   const { user } = useOutletContext()
   const manager = user.role === 'MANAGER'
   const location = useLocation()
@@ -76,6 +78,7 @@ export default function MovementPage() {
       setQuantity('')
       setReason('')
       setSuccess(result)
+      toast('Stock movement recorded successfully.')
       const updatedStock = await getItemStock(itemId)
       setStock(updatedStock.stock)
       if (manager) getLowStockAlerts().then((alertResult) => window.dispatchEvent(new CustomEvent('stockroom-alert-count', { detail: alertResult }))).catch(() => {})

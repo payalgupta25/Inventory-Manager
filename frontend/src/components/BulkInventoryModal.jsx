@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { downloadStockCsv, getLowStockAlerts, importItemsCsv, importReceiptsCsv } from '../api'
 import Icon from './Icon'
+import { useToast } from './ToastContext'
 
 const ITEM_TEMPLATE = [['sku', 'name', 'category', 'unit_of_measure', 'reorder_level', 'description']]
 const RECEIPT_TEMPLATE = [['sku', 'location', 'quantity', 'unit_of_measure']]
@@ -69,6 +70,7 @@ function ImportReport({ result, type }) {
 }
 
 export default function BulkInventoryModal({ manager, onClose, onImported }) {
+  const toast = useToast()
   const [tab, setTab] = useState(manager ? 'items' : 'receipts')
   const [file, setFile] = useState(null)
   const [batchId, setBatchId] = useState('')
@@ -114,6 +116,13 @@ export default function BulkInventoryModal({ manager, onClose, onImported }) {
         : await importReceiptsCsv(file.csv, batchId)
       setResult(nextResult)
       if (nextResult.summary.imported > 0) {
+        const label = tab === 'items' ? 'item' : 'receipt'
+        const noun = nextResult.summary.imported === 1 ? label : `${label}s`
+        toast(`${nextResult.summary.imported} ${noun} imported successfully.`)
+      } else if (nextResult.summary.failed === 0 && nextResult.summary.skipped > 0) {
+        toast('Import checked. All submitted rows were already recorded.', 'info')
+      }
+      if (nextResult.summary.imported > 0) {
         onImported?.()
         if (receiptTab && manager) {
           getLowStockAlerts().then((alerts) => window.dispatchEvent(new CustomEvent('stockroom-alert-count', { detail: alerts }))).catch(() => {})
@@ -137,6 +146,7 @@ export default function BulkInventoryModal({ manager, onClose, onImported }) {
       anchor.download = 'stock-position.csv'
       anchor.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      toast('Stock CSV downloaded.')
     } catch (requestError) {
       setError(requestError.message || 'The stock export could not be downloaded.')
     } finally {

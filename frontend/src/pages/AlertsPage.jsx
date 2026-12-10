@@ -2,17 +2,18 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { dismissLowStockAlert, getLowStockAlerts } from '../api'
 import Icon from '../components/Icon'
+import { useToast } from '../components/ToastContext'
 
 function quantity(value) {
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(Number(value))
 }
 
 export default function AlertsPage() {
+  const toast = useToast()
   const [alerts, setAlerts] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [savingKey, setSavingKey] = useState('')
-  const [notice, setNotice] = useState('')
 
   const loadAlerts = useCallback(async () => {
     setError('')
@@ -37,12 +38,11 @@ export default function AlertsPage() {
     const key = `${alert.itemId}:${alert.locationId}`
     setSavingKey(key)
     setError('')
-    setNotice('')
     try {
       await dismissLowStockAlert(alert.itemId, alert.locationId)
       setAlerts((current) => current.filter((entry) => `${entry.itemId}:${entry.locationId}` !== key))
       window.dispatchEvent(new CustomEvent('stockroom-alert-count', { detail: Math.max(0, alerts.length - 1) }))
-      setNotice(`${alert.itemName} at ${alert.locationName} was dismissed. It will appear again if the location recovers and later falls below its reorder point.`)
+      toast(`Alert dismissed for ${alert.itemName} at ${alert.locationName}.`)
     } catch (requestError) {
       setError(requestError.message)
       await loadAlerts()
@@ -57,7 +57,6 @@ export default function AlertsPage() {
         <div><span className="eyebrow">MANAGER ATTENTION</span><h1>Low stock alerts</h1><p>See which items need attention at each location.</p></div>
         <button className="button button-outline button-small" type="button" onClick={loadAlerts} disabled={loading}><Icon name="restore" size={15} />Refresh</button>
       </div>
-      {notice && <div className="inline-alert success-message" role="status"><Icon name="check" size={16} />{notice}</div>}
       {error && <div className="inline-alert error-message" role="alert">{error}</div>}
 
       <section className="surface-card alerts-card" aria-live="polite">

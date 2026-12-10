@@ -3,8 +3,10 @@ import { Link } from 'react-router'
 import AuthPage from '../components/AuthPage'
 import PasswordToggle from '../components/PasswordToggle'
 import { registerAccount } from '../api'
+import { useToast } from '../components/ToastContext'
 
 function SignupPage() {
+  const toast = useToast()
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -22,6 +24,7 @@ function SignupPage() {
     try {
       await registerAccount(name, email, password)
       setMessage('Your account is ready. Sign in to continue.')
+      toast('Account created. You can sign in now.')
       setName('')
       setEmail('')
       setPassword('')

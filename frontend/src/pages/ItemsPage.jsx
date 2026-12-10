@@ -3,6 +3,7 @@ import { Link, useOutletContext, useSearchParams } from 'react-router'
 import { archiveItem, createCategory, createItem, getCategories, getItems, restoreItem, updateItem } from '../api'
 import Icon from '../components/Icon'
 import BulkInventoryModal from '../components/BulkInventoryModal'
+import { useToast } from '../components/ToastContext'
 
 const PAGE_SIZE = 12
 
@@ -97,6 +98,7 @@ function CategoryForm({ onClose, onSaved }) {
 }
 
 export default function ItemsPage() {
+  const toast = useToast()
   const { user } = useOutletContext()
   const manager = user.role === 'MANAGER'
   const [searchParams, setSearchParams] = useSearchParams()
@@ -113,7 +115,6 @@ export default function ItemsPage() {
   const [showCategoryForm, setShowCategoryForm] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [showBulkTools, setShowBulkTools] = useState(false)
 
   async function loadCategories() {
@@ -154,22 +155,21 @@ export default function ItemsPage() {
   function closeItemForm() { setItemEditor(null) }
   async function savedItem() {
     setItemEditor(null)
-    setNotice(itemEditor === 'new' ? 'Item added. It’s ready to receive stock.' : 'Item details updated.')
+    toast(itemEditor === 'new' ? 'Item added. It’s ready to receive stock.' : 'Item details updated.')
     await loadItems()
   }
   async function savedCategory() {
     setShowCategoryForm(false)
     await loadCategories()
-    setNotice('Category added. You can now use it on items.')
+    toast('Category added. You can now use it on items.')
   }
 
   async function toggleArchive(item) {
     setError('')
-    setNotice('')
     try {
       if (item.archivedAt) await restoreItem(item.id)
       else await archiveItem(item.id)
-      setNotice(item.archivedAt ? 'Item restored to the active list.' : 'Item archived. Its history is still available.')
+      toast(item.archivedAt ? 'Item restored to the active list.' : 'Item archived. Its history is still available.')
       await loadItems()
     } catch (requestError) {
       setError(requestError.message)
@@ -182,7 +182,6 @@ export default function ItemsPage() {
     <div className="page-stack">
       <div className="page-heading-row"><div><span className="eyebrow">THE SHARED CATALOG</span><h1>{manager ? 'Items' : 'Find an item'}</h1><p>{manager ? 'A clear list of what you keep, and the level that tells you when to replenish.' : 'Look up an item before you record what happened to it.'}</p></div><div className="heading-actions"><button className="button button-outline" type="button" onClick={() => setShowBulkTools(true)}><Icon name="upload" size={16} />{manager ? 'Bulk tools' : 'Import receipts'}</button>{manager && <><button className="button button-outline" type="button" onClick={() => setShowCategoryForm(true)}><Icon name="plus" size={16} />Category</button><button className="button button-green" type="button" onClick={() => setItemEditor('new')}><Icon name="plus" size={16} />Add item</button></>}</div></div>
 
-      {notice && <div className="inline-alert success-message" role="status"><Icon name="check" size={17} />{notice}<button type="button" className="alert-close" onClick={() => setNotice('')} aria-label="Dismiss message"><Icon name="close" size={15} /></button></div>}
       {error && <div className="inline-alert error-message" role="alert">{error}</div>}
 
       <section className="surface-card item-list-card">

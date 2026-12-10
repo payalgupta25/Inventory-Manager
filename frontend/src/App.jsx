@@ -12,12 +12,14 @@ import { ManagerOnly, WorkspaceLayout } from './components/WorkspaceLayout'
 import './workspace.css'
 import './App.css'
 import { ThemeProvider } from './components/ThemeContext'
+import { ToastProvider } from './components/ToastContext'
 import './theme.css'
 import './experience.css'
 
 function App() {
   return (
     <ThemeProvider>
+    <ToastProvider>
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<HomePage />} />
@@ -34,6 +36,7 @@ function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
+    </ToastProvider>
     </ThemeProvider>
   )
 }

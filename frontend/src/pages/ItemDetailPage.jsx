@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useOutletContext, useParams } from 'react-router'
 import { addItemNote, getItemDetails, getItemHistory, getItemMovements, getItemStock, getLowStockAlerts, setItemLocationReorderLevel } from '../api'
 import Icon from '../components/Icon'
+import { useToast } from '../components/ToastContext'
 
 function formatQuantity(value) {
   const number = Number(value)
@@ -20,6 +21,7 @@ function movementLabel(movement) {
 }
 
 export default function ItemDetailPage() {
+  const toast = useToast()
   const { itemId } = useParams()
   const { user } = useOutletContext()
   const manager = user.role === 'MANAGER'
@@ -35,7 +37,6 @@ export default function ItemDetailPage() {
   const [savingNote, setSavingNote] = useState(false)
   const [savingThreshold, setSavingThreshold] = useState('')
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const pageSize = 25
 
   async function loadItem() {
@@ -82,7 +83,7 @@ export default function ItemDetailPage() {
     try {
       await addItemNote(itemId, note)
       setNote('')
-      setNotice('Note added to the item timeline.')
+      toast('Note added to the item timeline.')
       setTab('history')
       setEventPage(1)
       await loadEvents()
@@ -97,7 +98,6 @@ export default function ItemDetailPage() {
     event?.preventDefault()
     setSavingThreshold(place.id)
     setError('')
-    setNotice('')
     try {
       const result = await setItemLocationReorderLevel(itemId, place.id, useDefault
         ? { useDefault: true }
@@ -106,7 +106,7 @@ export default function ItemDetailPage() {
         ? { ...entry, reorderLevel: result.reorderLevel, usesDefaultReorderLevel: result.usesDefaultReorderLevel, quantity: result.quantity }
         : entry))
       setThresholdDrafts((current) => ({ ...current, [place.id]: result.reorderLevel }))
-      setNotice(`Reorder point for ${place.name} saved.`)
+      toast(`Reorder point for ${place.name} saved.`)
       getLowStockAlerts().then((alertResult) => window.dispatchEvent(new CustomEvent('stockroom-alert-count', { detail: alertResult }))).catch(() => {})
     } catch (requestError) {
       setError(requestError.message)
@@ -126,7 +126,6 @@ export default function ItemDetailPage() {
         <div className="item-onhand-summary"><span>ON HAND {manager ? 'ACROSS LOCATIONS' : 'AT YOUR LOCATIONS'}</span><strong>{totalOnHand}</strong><small>{item.unitOfMeasure} total</small>{!item.archivedAt && <Link className="button button-light" to="/dashboard/move" state={{ itemId: item.id }}>Record stock<Icon name="arrow" size={15} /></Link>}</div>
       </section>
 
-      {notice && <div className="inline-alert success-message" role="status"><Icon name="check" size={17} />{notice}<button className="alert-close" type="button" aria-label="Dismiss message" onClick={() => setNotice('')}><Icon name="close" size={15} /></button></div>}
       {error && <div className="inline-alert error-message" role="alert">{error}</div>}
 
       <section className="stock-by-location surface-card">

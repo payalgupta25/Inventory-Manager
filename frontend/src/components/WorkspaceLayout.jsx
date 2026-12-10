@@ -6,6 +6,7 @@ import Icon from './Icon'
 import { ThemeToggle } from './ThemeContext'
 import AlertSoundToggle, { isAlertSoundEnabled, playAlertSound } from './AlertSound'
 import AskStockroom from './AskStockroom'
+import { useToast } from './ToastContext'
 
 const MIN_WORKSPACE_LOADER_MS = 750
 
@@ -49,6 +50,7 @@ function LoadingWorkspace() {
 }
 
 export function WorkspaceLayout() {
+  const toast = useToast()
   const navigate = useNavigate()
   const location = useLocation()
   const token = getToken()
@@ -142,6 +144,7 @@ export function WorkspaceLayout() {
       // Clear the local session even when the sleeping free service cannot respond.
     } finally {
       clearToken()
+      toast('You’ve been signed out.')
       navigate('/', { replace: true })
     }
   }
